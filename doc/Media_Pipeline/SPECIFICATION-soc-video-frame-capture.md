@@ -2,7 +2,7 @@
 
 **Status:** Draft for review.
 
-**Specification version:** 0.94
+**Specification version:** 0.95
 
 The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT** and **MAY** are interpreted as described in RFC 2119 and RFC 8174 when written in uppercase. Requirements are referenced by section and the conformance checklist.
 
@@ -104,6 +104,8 @@ public:
 
 Middleware calls `getCapabilities()` after the configured codec/resolution milestone in Section 4.4. An earlier call returns `SESSION_NOT_READY`. If `SESSION_NOT_READY` is returned, Middleware may retry within the configured PAUSED time budget before rolling back. On `OK`, the HAL reports `drmFormat`, `drmModifier`, `maximumContentSize`, `minimumSlots` and `maximumSlots`. The query allocates no pool and exports no FDs. Every non-`OK` result MUST leave `out` unchanged.
 
+A query returns `SESSION_NOT_READY` when the capture is not attached, not committed, or retired (after stop, detach, or playback failure).
+
 The limits MUST satisfy `1 <= minimumSlots <= maximumSlots`. They count retained frames, not DMA-BUF objects. The vendor MUST support every integer in this inclusive range; equal endpoints are valid. A `createPool()` request outside the range returns `INVALID_ARGUMENT`, never a silently adjusted count. Genuine resource failures may return `NO_RESOURCES`. The vendor must not hide unsupported count values by silently adjusting them.
 
 ### 3.2 Pool creation
@@ -160,7 +162,9 @@ The property name is `rdk-capture-session` with type G_TYPE_POINTER and value ty
 
 Middleware sets the property directly on the westerossink instance before any state transition that can start decoder output. The sink accepts exactly one non-null session. Reapplying the same pointer is idempotent; a null pointer or attempt to replace it with a different session is invalid.
 
-During `NULL`→`READY`, the sink accepts the session and configures its platform video output association without requiring a pool. Invalid association or native setup fails the transition with a GStreamer error and rolls back partial setup. After configured `READY`, Middleware queries limits and calls `createPool()`; capture writes and publication remain disabled until pool creation succeeds. Pool-creation failure starts no capture writes and Middleware rolls the pipeline back to `NULL`.
+During `NULL`→`READY`, the sink accepts the session and configures its platform video output association without requiring a pool. Invalid association or native setup fails the transition with a GStreamer error and rolls back partial setup.
+
+Middleware then reaches configured `PAUSED` under Section 4.4 before querying limits and calling `createPool()`. Capture writes and publication remain disabled until pool creation succeeds. If pool creation fails, Middleware returns the pipeline to `NULL` without starting capture writes.
 
 The property does not own the session, create a pool, or carry the `CapturePool` description. Private access to backing and scheduler state remains inside the paired vendor implementations.
 
@@ -308,7 +312,15 @@ ICaptureSession* session = createCaptureSession();
 
 Middleware supplies `session` to the sink. The sink borrows the pointer and MUST NOT delete the object. This HAL session is separate from the application's public capture object.
 
-Middleware configures the pipeline's codec and resolution by setting the `codec` and `resolution` properties on westerossink before driving it to PAUSED, then queries the session's limits and calls `createPool()`. The `codec` property accepts a GStreamer caps string (e.g., "video/x-h264,profile=high"). The `resolution` property is specified as two separate integer properties: `resolution-width` and `resolution-height`. Both properties are required when capture is enabled. By configured PAUSED, the vendor integration MUST have the native codec and resolution information needed for an accurate `getCapabilities()` query and pool creation. Middleware MUST query after that milestone and create the pool before capture writes or publication begin. Generic GStreamer `READY` does not prove that caps are negotiated or preroll is complete. Middleware is responsible for ensuring the pipeline is configured with the relevant codec and resolution data before calling getCapabilities(). An earlier call to the HAL `getCapabilities()` returns `SESSION_NOT_READY`.
+Middleware prepares the capture session in this order:
+
+1. Set the westerossink `codec` property to a GStreamer caps string, such as `"video/x-h264,profile=high"`.
+2. Set the integer `resolution-width` and `resolution-height` properties. Both properties are required when capture is enabled.
+3. Drive the configured pipeline through `READY` to `PAUSED`.
+4. Query the session limits with `getCapabilities()`.
+5. Call `createPool()` before capture writes or publication begin.
+
+By configured `PAUSED`, the vendor integration MUST have the native codec and resolution information needed for an accurate capability query and pool creation. Middleware MUST query after that milestone and create the pool before capture writes or publication begin. Generic GStreamer `READY` alone does not establish negotiated caps or completed preroll. An earlier HAL `getCapabilities()` call returns `SESSION_NOT_READY`.
 
 Middleware MUST serialize method calls within a session, even when successive calls originate on different threads. The vendor MUST synchronize native scheduler updates with those calls. Several retained frames may coexist, but this does not permit overlapping HAL calls or concurrent mutation of one output record. Setup and destruction MUST NOT overlap other HAL calls or native access to the session. Final shared-frame cleanup MUST use the same serialized release path.
 
@@ -362,7 +374,7 @@ sequenceDiagram
     Middleware->>Session: releaseFrame(frameA), original slot/token
     Session-->>Middleware: OK
     Middleware->>Middleware: Complete any other releases and FD cleanup
-    Middleware->>Session: delete session through virtual destructor
+    Middleware->>Session: Delete session after all cleanup obligations
     Middleware->>Middleware: Unload library only after dependent cleanup
 ```
 
@@ -598,7 +610,7 @@ The value types follow these rules.
 - Pool `backingSize` gives the configured slot dimension for admitted capacity. Acquired `backingSize` describes the actual returned frame. Section 3.2 requires that pool `backingSize` not exceed `maximumContentSize`. Neither size alone identifies physical backing.
 - `DmaBufObject.sizeBytes` gives the size available for range validation in the identified acquired allocation. Reporting it does not allocate or export an FD.
 - After closing an FD or completing an ownership-consuming import, Middleware MUST set the corresponding `ExportedDmaBuf::fd` to `-1`. Section 6 defines FD ownership. Destructors do not close FDs.
-- `CapturedFrame` is non-copyable and non-movable. A valid `slotIndex` and matching `acquisitionToken` mean exactly one `releaseFrame()` is owed, independently of FD ownership.
+- Each valid `CapturedFrame` represents one release obligation. A valid `slotIndex` and matching `acquisitionToken` require exactly one `releaseFrame()`, independently of FD ownership.
 - The HAL must assign a session-unique non-zero `acquisitionToken` to each successful acquisition, without colliding wraparound or reuse. The token is opaque; Middleware must not interpret or reconstruct it.
 
 The destructor does not release the frame lock because it cannot determine when the GPU has finished using the frame. Middleware must explicitly call releaseFrame() after GPU work completes.
@@ -982,9 +994,9 @@ An SoC implementation is conformant only when all of the following are true:
 
 | Area | Conformance evidence | Sections |
 |---|---|---|
-| Delivery | Compatible SDK/ABI/runtime, owned factory result and virtual-destructor deletion; declared constraints, performance and useful fatal diagnostics. | 8.1, 8.3, 4.6, 7.3–7.4 |
+| Delivery | Compatible SDK/ABI/runtime, owned factory result and deletion after cleanup; declared constraints, performance and useful fatal diagnostics. | 8.1, 8.3, 4.6, 7.3–7.4 |
 | Association | Sink property receipt before state change, independent sessions for two pipelines, missing/null/replaced-property rejection and rollback. | 4.1–4.3, 4.7 |
-| Configuration and capacity | Accurate configured-READY query, positive inclusive limits, every intermediate count, out-of-range rejection, initial rollback and rejection after one successful pool creation. No writes before pool creation. | 4.4, 3.1–3.2 |
+| Configuration and capacity | Accurate configured-PAUSED query, positive inclusive limits, every intermediate count, out-of-range rejection, initial rollback and rejection after one successful pool creation. No writes before pool creation. | 4.4, 3.1–3.2 |
 | Layout and backing | Unbound initial templates; complete bounds-checked acquisition metadata. Shared/separate/mixed objects, NV12, isolated ranges across locks and exactly one owned FD per distinct object. | 6, 5 |
 | Resolution and colour | Durable total old/new capacity, ordinary exhaustion versus session-fatal unsupported transition, valid per-frame effective colour including BT601-to-BT709. Old contents and releases remain valid. | 6.2, 6.3, 7.3–7.4 |
 | Native selection | OK once per new platform video output selection, NO_NEW_FRAME on repeated polls, NO_FRAME without a selection. Paused/final selections follow the lifecycle contract. | 4.6, 4.7, 7.1, 7.3 |
@@ -1004,6 +1016,7 @@ These entries describe historical changes, not additional requirements. Referenc
 
 | Version | Status | What changed | What reviewers should check |
 |---|---|---|---|
+| 0.95 | Draft for review | Editorial clarification of the existing configured-PAUSED admission sequence, release obligations, and lifecycle terminology. | Sections 4.2, 4.4–4.5, 5 and 9; API contract unchanged. |
 | 0.94 | Draft for review | Corrected admission sequence to drive sink to PAUSED (decoder allocation on READY→PAUSED), moved validation after PAUSED, added codec/resolution-width/resolution-height properties to sink contract, renamed CAPABILITIES_NOT_AVAILABLE_YET to SESSION_NOT_READY, updated getCapabilities() API to return status. | §4.3 sink contract properties, §4.4 PAUSED timing and property types, §3.1 SESSION_NOT_READY enum, headers and protos. |
 | 0.93 | Draft for review | Added explicit westerossink properties for codec/resolution configuration, clarified getCapabilities() always invokes HAL with timing requirement, added retry guidance for SESSION_NOT_READY, added explicit move constructor deletion, clarified pool metadata wording. | §4.4 explicit properties, §3.1 HAL invocation and retry guidance, §5.1 explicit move deletion, proposal §3.3 pool metadata wording. |
 | 0.92 | Draft for review | Clarified configured PAUSED mechanism, specified factory discovery, removed move semantics, added SESSION_NOT_READY error code. | §4.4 configuration responsibility, §8.1 library name and extern "C", §5.1 non-movable CapturedFrame, §3.1 new error code. |
@@ -1019,29 +1032,11 @@ These entries describe historical changes, not additional requirements. Referenc
 | 0.2 | Draft for review | One acquisition per scheduler selection, multiple retained locks. | NO_NEW_FRAME, exhaustion, flush and teardown. |
 | 0.1 | Initial draft | Session, pool, sink association, selection and lifetime contract. | Complete initial specification. |
 
-### What changed in version 0.9
+### What changed in version 0.95
 
-- Restructured sections for progressive disclosure: purpose, conceptual model, capture session interface, library and GStreamer integration, captured frames, acquisition/use/release, configuration changes and shutdown, vendor delivery, conformance.
-- Renamed section 3 to “Capture Session interface” and moved it before integration.
-- Moved vendor delivery requirements to section 8, after configuration changes and shutdown.
-- Merged backing allocation choices into pool creation (section 3.2).
-- Removed duplicate section 5.4; moved pool layout constraints into section 8.2.
-- Replaced “native scheduled output” with “platform video output” throughout.
-- Clarified backingSize in section 5.1 with cross-reference to section 3.2.
-- Rewrote dense sentences for clarity and removed C++ jargon from narrative text.
-- Updated all cross-references to new section numbers.
-
-
-### What changed in version 0.81
-
-- Query configured minimum/maximum frame-slot counts after mandatory native configuration at READY. Every integer in the inclusive range is supported.
-- Identify backing using normative nonzero 64-bit IDs; export independently owned FDs on each acquisition. Tokens are session-unique nonzero 64-bit values.
-- Cache compatible imports after release without permitting access to released pixels. Return effective per-frame matrix, range and both chroma-siting values, including changes during a session.
-- Latch allocation invalidation until successful acquisition; retain old frames with their own descriptions and tokens.
-- Replace the earlier provisional query-timing and resolution-change pool-creation assumptions with one durable pool creation and a total old/new lock limit. Unsupported transitions are capture-fatal without invalidating old locks or stopping playback.
-- Clarify serialized calls/native synchronization, SDK/ABI policy, factory creation and ordinary deletion. Remove the duplicate enabled flag.
-- Move history here, bring the model forward, renumber from 1 and use Mermaid for the embedded lifecycle. No individual requirement IDs.
-- Restructure sections for progressive disclosure: purpose, conceptual model, session interface, library and GStreamer integration, captured frames, acquisition/use/release, configuration changes and shutdown, vendor delivery, conformance.
+- Aligned Section 4.2 and the conformance checklist with the configured-PAUSED admission sequence recorded in version 0.94.
+- Split setup into ordered steps and clarified frame-release obligations in plain language.
+- Preserved interface declarations, status values, capacity rules, and frame lifetimes.
 
 ### What changed in version 0.94
 
@@ -1078,3 +1073,26 @@ These entries describe historical changes, not additional requirements. Referenc
 - Updated specification version to 0.91 and added 0.9 and 0.91 rows to revision-history table.
 - Fixed conformance checklist cross-references: Graphics row now cites 6.2–6.5; Resolution and colour row now cites 6.2, 6.3.
 - Clarified IPC language in section 7.3 to distinguish downstream Middleware-to-client forwarding from the in-process HAL boundary.
+
+### What changed in version 0.9
+
+- Restructured sections for progressive disclosure: purpose, conceptual model, capture session interface, library and GStreamer integration, captured frames, acquisition/use/release, configuration changes and shutdown, vendor delivery, conformance.
+- Renamed section 3 to “Capture Session interface” and moved it before integration.
+- Moved vendor delivery requirements to section 8, after configuration changes and shutdown.
+- Merged backing allocation choices into pool creation (section 3.2).
+- Removed duplicate section 5.4; moved pool layout constraints into section 8.2.
+- Replaced “native scheduled output” with “platform video output” throughout.
+- Clarified backingSize in section 5.1 with cross-reference to section 3.2.
+- Rewrote dense sentences for clarity and removed C++ jargon from narrative text.
+- Updated all cross-references to new section numbers.
+
+### What changed in version 0.81
+
+- Query configured minimum/maximum frame-slot counts after mandatory native configuration at READY. Every integer in the inclusive range is supported.
+- Identify backing using normative nonzero 64-bit IDs; export independently owned FDs on each acquisition. Tokens are session-unique nonzero 64-bit values.
+- Cache compatible imports after release without permitting access to released pixels. Return effective per-frame matrix, range and both chroma-siting values, including changes during a session.
+- Latch allocation invalidation until successful acquisition; retain old frames with their own descriptions and tokens.
+- Replace the earlier provisional query-timing and resolution-change pool-creation assumptions with one durable pool creation and a total old/new lock limit. Unsupported transitions are capture-fatal without invalidating old locks or stopping playback.
+- Clarify serialized calls/native synchronization, SDK/ABI policy, factory creation and ordinary deletion. Remove the duplicate enabled flag.
+- Move history here, bring the model forward, renumber from 1 and use Mermaid for the embedded lifecycle. No individual requirement IDs.
+- Restructure sections for progressive disclosure: purpose, conceptual model, session interface, library and GStreamer integration, captured frames, acquisition/use/release, configuration changes and shutdown, vendor delivery, conformance.

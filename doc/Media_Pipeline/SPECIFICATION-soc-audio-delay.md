@@ -2,13 +2,19 @@
 
 **Status:** Draft for review.
 
-**Specification version:** 0.1
+**Specification version:** 0.1.1
 
 ## Revision history
 
 | Version | Status | What changed | What reviewers should check |
 |---|---|---|---|
+| 0.1.1 | Draft for review | Simplified purpose, vendor implementation guidance, and example introductions. | Editorial changes only; requirements unchanged. |
 | 0.1 | Initial draft | Initial specification defining audio delay requirements. | Complete specification. |
+
+### What changed in version 0.1.1
+
+- Simplified the purpose and vendor implementation guidance using plain language.
+- Shortened the non-normative example introduction. Requirements are unchanged.
 
 ### What changed in version 0.1
 
@@ -20,7 +26,7 @@
 
 ## 1. Purpose
 
-This specification defines the requirements for audio presentation delay. Audio presentation delay enables adjustment of audio timing for AV sync compensation, particularly useful when audio and video have different latency characteristics.
+This specification defines audio presentation delay. Middleware uses it to compensate for audio/video synchronization differences when the two paths have different latencies.
 
 ```text
 Middleware control
@@ -28,7 +34,7 @@ Middleware control
     → audio presentation timing adjustment
 ```
 
-Vendors implement audio delay through SoC-specific GStreamer element properties. This specification defines the generic requirements without prescribing specific property names or elements.
+Vendors implement audio delay through SoC-specific GStreamer element properties. Each vendor selects the property names and elements that satisfy the requirements.
 
 ## 2. Scope
 
@@ -84,7 +90,7 @@ The implementation must satisfy the audio delay requirement without changing the
 
 ## 4. Implementation examples (non-normative)
 
-The following examples illustrate how SoC vendors may implement audio delay. These are non-normative and provided for guidance only. The specific mechanism is SoC-specific.
+The following non-normative examples show possible vendor implementations. Each vendor selects its mechanism.
 
 ### 4.1 Example: Decoder property
 

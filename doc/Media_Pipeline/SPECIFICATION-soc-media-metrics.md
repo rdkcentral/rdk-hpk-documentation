@@ -2,12 +2,13 @@
 
 **Status:** Draft for review.
 
-**Specification version:** 0.7
+**Specification version:** 0.7.1
 
 ## Revision history
 
 | Version | Status | What changed | What reviewers should check |
 |---|---|---|---|
+| 0.7.1 | Draft for review | Simplified pipeline-delivery and producer-identification explanations. | Editorial changes only; message and counter contracts unchanged. |
 | 0.7 | Draft for review | Fixed Appendix B implementation examples to conform with normative specification. Corrected field names, types, and enum values; removed incorrect OCCURRENCE fields; added missing observation-kind field. | Example correctness and alignment with Sections 5-7 and Appendix A. |
 | 0.6 | Draft for review | Added Appendix B with GStreamer implementation examples for custom metric messages. | Example correctness, extensible metric-message pattern, and bus handler registration. |
 | 0.5 | Draft for review | Completed episode lifecycle rules, decoder-underflow recovery, overlapping episode behavior, deliberate-drop exclusions, direct bus delivery, and event/counter consistency. | Episode boundaries and restart, final resolutions before producer-path teardown, native decoder/output conditions, overlapping metrics, and counter alignment. |
@@ -15,6 +16,11 @@
 | 0.3 | Draft for review | Added exact cumulative rendered and dropped video-frame counters for direct SoC-rendered video. | Counter property, presentation-point ownership, hidden-frame exclusions, deliberate-removal behavior, and conformance tests. |
 | 0.2 | Draft for review | Made all seven defined metrics part of the required SoC contract and removed per-platform metric capability reporting. | Required metric coverage, topology limits, buffer-underflow reporting, and conformance tests. |
 | 0.1 | Initial draft | Introduced the GStreamer message format, metric meanings, producer ownership, and conformance rules. | Complete specification. |
+
+### What changed in version 0.7.1
+
+- Split pipeline-delivery and producer-identification explanations into focused paragraphs.
+- Preserved message fields, counter semantics, and producer-ownership requirements.
 
 ### What changed in version 0.7
 
@@ -116,7 +122,9 @@ Vendors modify the GStreamer elements that own or observe hardware state. Each e
 
 ## 4. Pipeline delivery
 
-Each authoritative SoC element posts its metric messages to the `GstBus` of the pipeline containing that element. `GST_MESSAGE_SRC(message)` identifies that producing element. The metric type and the producer-ownership rules in Section 8 identify the authoritative observation point; the message does not expose a separate decoder-versus-renderer classification.
+Each authoritative SoC element posts metric messages to its pipeline's `GstBus`. `GST_MESSAGE_SRC(message)` identifies the producer.
+
+The metric type and the ownership rules in Section 8 identify the authoritative observation point. Decoder-versus-renderer classification remains an implementation detail rather than a separate message field.
 
 Each authoritative producer:
 
