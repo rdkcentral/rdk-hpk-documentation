@@ -2,7 +2,7 @@
 
 **Status:** Draft for review.
 
-**Specification version:** 0.95
+**Specification version:** 0.97
 
 The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT** and **MAY** are interpreted as described in RFC 2119 and RFC 8174 when written in uppercase. Requirements are referenced by section and the conformance checklist.
 
@@ -136,7 +136,7 @@ Middleware keeps each capability and layout description as long as it has frames
 
 ### 4.1 Required integration model
 
-The platform video sink is westerossink. Middleware creates the westerossink instance, assigns it to playbin's `video-sink` property, sets the `rdk-capture-session` property on the westerossink instance, and drives it to READY to validate capture integration. Capture integrates with the existing surface and video-plane output.
+The platform video sink is westerossink. Middleware creates the westerossink instance, assigns it to playbin's `video-sink` property, sets the `capture-session` property on the westerossink instance, and drives it to READY to validate capture integration. Capture integrates with the existing surface and video-plane output.
 
 The platform sink integrates capture directly or owns a private helper attached to its platform video output path. The helper may be a private object or child GStreamer element. The public pipeline topology remains unchanged.
 
@@ -158,7 +158,7 @@ Concurrent or dual video uses one complete relationship per pipeline. Sink A rec
 
 ### 4.2 Session-property contract
 
-The property name is `rdk-capture-session` with type G_TYPE_POINTER and value type `ICaptureSession *`. The pointer is opaque to GStreamer and borrowed by the sink. Middleware keeps the pointer valid until sink teardown completes. Middleware must retain the session longer if a final acquisition or late release is still possible.
+The property name is `capture-session` with type G_TYPE_POINTER and value type `ICaptureSession *`. The pointer is opaque to GStreamer and borrowed by the sink. Middleware keeps the pointer valid until sink teardown completes. Middleware must retain the session longer if a final acquisition or late release is still possible.
 
 Middleware sets the property directly on the westerossink instance before any state transition that can start decoder output. The sink accepts exactly one non-null session. Reapplying the same pointer is idempotent; a null pointer or attempt to replace it with a different session is invalid.
 
@@ -197,7 +197,7 @@ gboolean gst_westeros_sink_soc_set_capture_session(
 - The implementation MUST store session in `sink->soc.captureSession`
 - The implementation MUST reject if session is already set (idempotent: reapplying same session is OK, different session is error)
 
-The common `westeros-sink.c` MUST implement a property handler for `rdk-capture-session`:
+The common `westeros-sink.c` MUST implement a property handler for `capture-session`:
 
 ```cpp
 static void gst_westeros_sink_set_property(GObject *object, guint prop_id, const GValue *value, GParamSpec *pspec)
@@ -206,7 +206,7 @@ static void gst_westeros_sink_set_property(GObject *object, guint prop_id, const
 
     switch (prop_id)
     {
-        case PROP_RDK_CAPTURE_SESSION:
+        case PROP_CAPTURE_SESSION:
         {
             gpointer session = g_value_get_pointer(value);
             if (!gst_westeros_sink_soc_set_capture_session(sink, session))
@@ -224,75 +224,6 @@ static void gst_westeros_sink_set_property(GObject *object, guint prop_id, const
 ```
 
 The property MUST be registered in the class_init function.
-
-Each SoC-specific `westeros-sink-soc.c` MUST implement the following contract functions for codec and resolution properties:
-
-```cpp
-gboolean gst_westeros_sink_soc_set_codec(
-    GstWesterosSink *sink,
-    const gchar *codec);
-
-gboolean gst_westeros_sink_soc_set_resolution_width(
-    GstWesterosSink *sink,
-    guint width);
-
-gboolean gst_westeros_sink_soc_set_resolution_height(
-    GstWesterosSink *sink,
-    guint height);
-```
-
-**Semantics**:
-- `codec`: GStreamer caps string specifying the codec (e.g., "video/x-h264,profile=high"). Required when capture is enabled.
-- `resolution-width`: Integer width in pixels. Required when capture is enabled.
-- `resolution-height`: Integer height in pixels. Required when capture is enabled.
-- The implementation MUST validate that codec is non-null and is a valid GStreamer caps string
-- The implementation MUST validate that width and height are non-zero
-- The implementation MUST reject invalid values
-
-The common `westeros-sink.c` MUST implement property handlers for `codec`, `resolution-width`, and `resolution-height`:
-
-```cpp
-static void gst_westeros_sink_set_property(GObject *object, guint prop_id, const GValue *value, GParamSpec *pspec)
-{
-    GstWesterosSink *sink = GST_WESTEROS_SINK(object);
-
-    switch (prop_id)
-    {
-        case PROP_RDK_CODEC:
-        {
-            const gchar *codec = g_value_get_string(value);
-            if (!gst_westeros_sink_soc_set_codec(sink, codec))
-            {
-                GST_ERROR_OBJECT(sink, "Failed to set codec");
-            }
-            break;
-        }
-        case PROP_RDK_RESOLUTION_WIDTH:
-        {
-            guint width = g_value_get_uint(value);
-            if (!gst_westeros_sink_soc_set_resolution_width(sink, width))
-            {
-                GST_ERROR_OBJECT(sink, "Failed to set resolution width");
-            }
-            break;
-        }
-        case PROP_RDK_RESOLUTION_HEIGHT:
-        {
-            guint height = g_value_get_uint(value);
-            if (!gst_westeros_sink_soc_set_resolution_height(sink, height))
-            {
-                GST_ERROR_OBJECT(sink, "Failed to set resolution height");
-            }
-            break;
-        }
-        default:
-            G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
-            break;
-    }
-}
-```
-
-These properties MUST be registered in the class_init function.
 
 **Timing requirements**:
 - **Connect**: During NULL→READY, associate the session with platform video output in `gst_westeros_sink_soc_null_to_ready()`; do not require a pool or start capture writes. Query configured limits and create the pool afterward, before enabling capture.
@@ -314,13 +245,11 @@ Middleware supplies `session` to the sink. The sink borrows the pointer and MUST
 
 Middleware prepares the capture session in this order:
 
-1. Set the westerossink `codec` property to a GStreamer caps string, such as `"video/x-h264,profile=high"`.
-2. Set the integer `resolution-width` and `resolution-height` properties. Both properties are required when capture is enabled.
-3. Drive the configured pipeline through `READY` to `PAUSED`.
-4. Query the session limits with `getCapabilities()`.
-5. Call `createPool()` before capture writes or publication begin.
+1. Drive the configured pipeline through `READY` to `PAUSED`.
+2. Query the session limits with `getCapabilities()`.
+3. Call `createPool()` before capture writes or publication begin.
 
-By configured `PAUSED`, the vendor integration MUST have the native codec and resolution information needed for an accurate capability query and pool creation. Middleware MUST query after that milestone and create the pool before capture writes or publication begin. Generic GStreamer `READY` alone does not establish negotiated caps or completed preroll. An earlier HAL `getCapabilities()` call returns `SESSION_NOT_READY`.
+By configured `PAUSED`, the vendor integration MUST have the native information needed for an accurate capability query and pool creation. Middleware MUST query after that milestone and create the pool before capture writes or publication begin. Generic GStreamer `READY` alone does not establish negotiated caps or completed preroll. An earlier HAL `getCapabilities()` call returns `SESSION_NOT_READY`.
 
 Middleware MUST serialize method calls within a session, even when successive calls originate on different threads. The vendor MUST synchronize native scheduler updates with those calls. Several retained frames may coexist, but this does not permit overlapping HAL calls or concurrent mutation of one output record. Setup and destruction MUST NOT overlap other HAL calls or native access to the session. Final shared-frame cleanup MUST use the same serialized release path.
 
@@ -341,8 +270,8 @@ sequenceDiagram
     participant Session as ICaptureSession
     Middleware->>Middleware: Load library and call createCaptureSession()
     Middleware->>Playbin: Create pipeline and assign westerossink
-    Middleware->>Sink: Set borrowed rdk-capture-session
-    Middleware->>Playbin: Configure codec/resolution and reach PAUSED
+    Middleware->>Sink: Set borrowed capture-session
+    Middleware->>Playbin: Reach PAUSED
     Sink->>Output: Configure native association, no capture writes
     Output->>Session: Connect platform video output
     Sink-->>Middleware: Configured PAUSED
@@ -1016,6 +945,8 @@ These entries describe historical changes, not additional requirements. Referenc
 
 | Version | Status | What changed | What reviewers should check |
 |---|---|---|---|
+| 0.97 | Draft for review | Removed codec, capture-width, and capture-height properties from sink contract. These properties are not needed for the SoC specification. | §4.3 sink contract properties, §4.4 preparation sequence, Rialto V1.1 and V2 proposals. |
+| 0.96 | Draft for review | Removed rdk- prefix from sink properties to match existing westeros-sink naming conventions, renamed resolution-width/resolution-height to capture-width/capture-height for clarity, added capture_id to getCapabilities() request for multi-session support. | §4.2 capture-session property, §4.3 sink contract properties and function names, §4.4 preparation sequence, Rialto V1.1 and V2 proposals, V1.1 and V2 protos. |
 | 0.95 | Draft for review | Editorial clarification of the existing configured-PAUSED admission sequence, release obligations, and lifecycle terminology. | Sections 4.2, 4.4–4.5, 5 and 9; API contract unchanged. |
 | 0.94 | Draft for review | Corrected admission sequence to drive sink to PAUSED (decoder allocation on READY→PAUSED), moved validation after PAUSED, added codec/resolution-width/resolution-height properties to sink contract, renamed CAPABILITIES_NOT_AVAILABLE_YET to SESSION_NOT_READY, updated getCapabilities() API to return status. | §4.3 sink contract properties, §4.4 PAUSED timing and property types, §3.1 SESSION_NOT_READY enum, headers and protos. |
 | 0.93 | Draft for review | Added explicit westerossink properties for codec/resolution configuration, clarified getCapabilities() always invokes HAL with timing requirement, added retry guidance for SESSION_NOT_READY, added explicit move constructor deletion, clarified pool metadata wording. | §4.4 explicit properties, §3.1 HAL invocation and retry guidance, §5.1 explicit move deletion, proposal §3.3 pool metadata wording. |
@@ -1032,6 +963,20 @@ These entries describe historical changes, not additional requirements. Referenc
 | 0.2 | Draft for review | One acquisition per scheduler selection, multiple retained locks. | NO_NEW_FRAME, exhaustion, flush and teardown. |
 | 0.1 | Initial draft | Session, pool, sink association, selection and lifetime contract. | Complete initial specification. |
 
+### What changed in version 0.97
+
+- Removed codec, capture-width, and capture-height properties from westeros-sink contract in §4.3.
+- Removed codec and resolution property configuration steps from §4.4 preparation sequence.
+- Updated lifecycle sequence diagram to remove codec/resolution configuration step.
+
+### What changed in version 0.96
+
+- Removed rdk- prefix from capture-session property to match existing westeros-sink naming conventions in §4.2 and §4.3.
+- Renamed resolution-width and resolution-height properties to capture-width and capture-height for clarity in §4.3.
+- Updated sink contract function names to reflect new property names in §4.3.
+- Added capture_id to getCapabilities() request in V1.1 and V2 protos for multi-session support.
+- Updated Rialto V1.1 and V2 proposals to remove rdk- prefixes and use new property names.
+
 ### What changed in version 0.95
 
 - Aligned Section 4.2 and the conformance checklist with the configured-PAUSED admission sequence recorded in version 0.94.
@@ -1041,7 +986,7 @@ These entries describe historical changes, not additional requirements. Referenc
 ### What changed in version 0.94
 
 - Corrected admission sequence: drive sink to PAUSED (decoder allocation on READY→PAUSED), moved validation after PAUSED in §4.4.
-- Added codec (GStreamer caps string), resolution-width, and resolution-height (integers) properties to westerossink sink contract in §4.3.
+- Added codec (GStreamer caps string), capture-width, and capture-height (integers) properties to westerossink sink contract in §4.3.
 - Renamed CAPABILITIES_NOT_AVAILABLE_YET to SESSION_NOT_READY in enum and throughout spec.
 - Updated getCapabilities() API to return VideoFrameCaptureStatus with status parameter in headers.
 - Updated proto comments to reflect HAL invocation for getCapabilities.
