@@ -2,79 +2,7 @@
 
 **Status:** Draft for review.
 
-**Specification version:** 0.7.1
-
-## Revision history
-
-| Version | Status | What changed | What reviewers should check |
-|---|---|---|---|
-| 0.7.1 | Draft for review | Simplified pipeline-delivery and producer-identification explanations. | Editorial changes only; message and counter contracts unchanged. |
-| 0.7 | Draft for review | Fixed Appendix B implementation examples to conform with normative specification. Corrected field names, types, and enum values; removed incorrect OCCURRENCE fields; added missing observation-kind field. | Example correctness and alignment with Sections 5-7 and Appendix A. |
-| 0.6 | Draft for review | Added Appendix B with GStreamer implementation examples for custom metric messages. | Example correctness, extensible metric-message pattern, and bus handler registration. |
-| 0.5 | Draft for review | Completed episode lifecycle rules, decoder-underflow recovery, overlapping episode behavior, deliberate-drop exclusions, direct bus delivery, and event/counter consistency. | Episode boundaries and restart, final resolutions before producer-path teardown, native decoder/output conditions, overlapping metrics, and counter alignment. |
-| 0.4 | Draft for review | Added exact cumulative corrupted-frame count to the video frame snapshot already introduced in 0.3. | Corruption identity/deduplication, overlap with presentation outcomes, event consistency, and transport. |
-| 0.3 | Draft for review | Added exact cumulative rendered and dropped video-frame counters for direct SoC-rendered video. | Counter property, presentation-point ownership, hidden-frame exclusions, deliberate-removal behavior, and conformance tests. |
-| 0.2 | Draft for review | Made all seven defined metrics part of the required SoC contract and removed per-platform metric capability reporting. | Required metric coverage, topology limits, buffer-underflow reporting, and conformance tests. |
-| 0.1 | Initial draft | Introduced the GStreamer message format, metric meanings, producer ownership, and conformance rules. | Complete specification. |
-
-### What changed in version 0.7.1
-
-- Split pipeline-delivery and producer-identification explanations into focused paragraphs.
-- Preserved message fields, counter semantics, and producer-ownership requirements.
-
-### What changed in version 0.7
-
-- Fixed Appendix B implementation examples to conform with the normative specification.
-- Corrected field names: changed `"pts"` to `"pts-ns"`.
-- Corrected field types: changed `metric` from `G_TYPE_STRING` to `G_TYPE_UINT`, changed `pts-ns` from `G_TYPE_UINT64` to `G_TYPE_INT64`.
-- Corrected enum usage: changed metric values from string names to numeric enum values (e.g., `1` for `MEDIA_METRIC_VIDEO_FRAME_DROP`).
-- Added missing `observation-kind` field to all examples.
-- Removed incorrect `"count"` field from OCCURRENCE examples (OCCURRENCE messages have no additional required fields).
-- Updated application-side receiving code to extract correct field types and names.
-
-### What changed in version 0.6
-
-- Added Appendix B with GStreamer implementation examples for custom metric messages.
-- Provided complete element-side and application-side code for posting and receiving metric events.
-- Documented the extensible metric-message pattern using a common structure name with a metric identifier field.
-
-### What changed in version 0.5
-
-- Defined natural and producer-scoped lifecycle-boundary resolution for every episode metric, with monotonic elapsed duration.
-- Required final episode resolutions before an affected producer path stops or is removed.
-- Defined video-repeat resolution at first presentation of a new real frame, not frame selection.
-- Kept underflow decoder-scoped, with immediate start and input-recovery resolution.
-- Allowed underflow, video-repeat, and audio-gap episodes to overlap independently.
-- Excluded deliberate decoder/output control and pacing removals from drop events and counters.
-- Aligned video-drop events with `dropped` and video decode-error events with `corrupted`.
-- Clarified that each authoritative SoC element posts the specified messages directly to its pipeline bus.
-
-### What changed in version 0.4
-
-- Added mandatory cumulative `corrupted` alongside `rendered` and `dropped` so exact corruption totals do not depend on message delivery.
-- Defined corruption as one frame-level classification per distinct affected frame; repeated hardware indications for one frame do not increment it again.
-- Clarified that corruption may overlap either rendered or dropped and is not added to the presentation-outcome total.
-- Required the cumulative counter and `MEDIA_METRIC_VIDEO_DECODE_ERROR` occurrences to originate from the same authoritative observations.
-
-### What changed in version 0.3
-
-- Added a mandatory read-only cumulative snapshot containing distinct rendered and dropped video-frame counts for direct SoC-rendered video.
-- Defined total presentation outcomes as rendered plus dropped; submitted, demuxed, decoder-processed and codec-hidden pictures are not valid substitutes.
-- Excluded deliberate decoder/output removal from poor-playback counts.
-- Required one coherent snapshot that remains monotonic across decoder/output lifecycle changes.
-- Kept per-drop occurrence messages; the cumulative snapshot is independent of message delivery.
-
-### What changed in version 0.2
-
-- Every defined media metric is now required on a conforming SoC; vendors no longer advertise a supported subset.
-- The `media-metrics-capabilities` property and other metric-capability queries have been removed.
-- Buffer-underflow reporting is now required and uses the same started/resolved episode model as the other episode metrics.
-- A metric is required only where its condition can occur inside the active SoC pipeline. Repetition performed by a downstream renderer after frame handoff is not a SoC repeat metric.
-- Vendor elements expose the complete required observation stream; downstream filtering does not change the vendor contract.
-- Fatal decoder failure handling is intentionally separate from this frame-level metrics contract.
-- The conformance matrix and required tests now cover every defined metric in each applicable pipeline topology.
-
-Reviewers who already reviewed an earlier version can focus on the areas named in each later row. Versions 0.3 and 0.4 do not change the event message field names, value types, units, or producer-ownership model.
+**Specification version:** 0.7.2
 
 ---
 
@@ -139,7 +67,11 @@ Each authoritative producer:
 
 The SoC implementation performs any native polling, callback adaptation, cumulative-counter differencing, counter-wrap handling, and decoder-versus-renderer selection needed to produce this stream. Appendix A gives non-normative adaptation examples.
 
-No fixed polling interval is mandated. A polling implementation chooses an interval that cannot lose occurrences through native counter wrap or reset, posts every positive counter delta, and posts final observations before the lifecycle boundaries in Section 6.4. Polling must not block decode or presentation. The vendor documents the chosen interval and the native counter range/reset behavior used to justify it.
+No fixed polling interval is mandated. A polling implementation chooses an interval that cannot lose occurrences through native counter wrap or reset, posts every positive counter delta, and posts final observations before the lifecycle boundaries in Section 6.4. Polling must not block decode or presentation.
+
+A producer posts every occurrence. When a burst is larger than the producer can post at one time, the producer keeps the excess and posts it with the next sample. It never discards an occurrence silently. The vendor documents the maximum number of messages that the producer posts for one sample and the maximum backlog that it keeps. Each message from an expanded native batch carries the best stream PTS available for that occurrence (Appendix A.2).
+
+The vendor documents the chosen interval and the native counter range/reset behavior used to justify it.
 
 ## 5. Custom message envelope
 
@@ -178,6 +110,8 @@ enum MediaMetricType : uint32_t
 ```
 
 Values are append-only and must not be renumbered.
+
+Metrics 1 to 4 name the media type. Metrics 5 and 6 apply to one media type only. `MEDIA_METRIC_BUFFER_UNDERFLOW` is the one metric that applies to both audio and video decoders, and its name carries no media type. The message source identifies the affected decoder, so it also identifies whether the underflow is for audio or video (Sections 7.7 and 8).
 
 This specification is the authoritative definition of the structure name, field names, GTypes, enum values, and units. A separate shared C header is not required for conformance. A platform may publish one for build-time convenience, but it must reproduce these definitions exactly and cannot change the wire contract.
 
@@ -247,6 +181,12 @@ For source removal or producer-path teardown, the producer posts every required 
 
 Episode metrics describe different observations and may overlap. One decoder starvation may produce buffer underflow and also video repeat or audio gap. Each qualifying metric is reported independently; there is no precedence or mutual exclusion. Duplicate starts remain prohibited for the same metric, source, and producer.
 
+### 6.6 Position-establishment window
+
+A position-establishment window starts when a producer receives a seek, flush, or playback-rate change request. The window ends when the producer outputs its first real frame at the new position. No fixed timer defines the window.
+
+During the window, a producer posts no frame-drop occurrence, no audio-gap episode, and no buffer-underflow episode for output or demand that exists only because the new position is being established. Frames and silence that follow the end of the window are normal playback and are reportable under Section 7. An episode that is active when the window starts ends under Section 6.4.
+
 ## 7. Metric-specific requirements
 
 ### 7.1 Video frame drop
@@ -255,13 +195,13 @@ Required form: `OCCURRENCE`.
 
 The metric contains unintended quality-loss removal of presentation-eligible video frames inside the SoC pipeline, including load shedding and missed presentation deadlines. The producer integration may use one authoritative aggregate or several demonstrably disjoint producers.
 
-Do not report frames deliberately removed for decoder flush/reset cleanup, establishment of a new decode position, source/codec reconfiguration, EOS cleanup, or configured non-unity pacing. A frame discarded before decode is not a decode error. Drops after frame handoff are outside this specification.
+Do not report frames deliberately removed for decoder flush/reset cleanup, establishment of a new decode position (including frames discarded to reach the new position during the window in Section 6.6), source/codec reconfiguration, EOS cleanup, or configured non-unity pacing. A frame discarded before decode is not a decode error. Drops after frame handoff are outside this specification.
 
 ### 7.2 Audio frame drop
 
 Required form: `OCCURRENCE`.
 
-The metric contains unintended quality-loss removal of decoded audio frames before output, including decoder skipping under load. It excludes content-authored silence and frames deliberately removed for decoder flush/reset cleanup, establishment of a new decode position, normal source/codec reconfiguration, EOS cleanup, or configured non-unity pacing. A decode failure that produces no sample is a decode error.
+The metric contains unintended quality-loss removal of decoded audio frames before output, including decoder skipping under load. It excludes content-authored silence and frames deliberately removed for decoder flush/reset cleanup, establishment of a new decode position (the window in Section 6.6), normal source/codec reconfiguration, EOS cleanup, or configured non-unity pacing. A PTS jump alone is not an audio frame drop. Report only frames that the decoder or output actually dropped. Do not expand a PTS jump into one message for each missing frame. A decode failure that produces no sample is a decode error.
 
 ### 7.3 Video decode error
 
@@ -289,15 +229,31 @@ Required forms: `EPISODE_STARTED` and `EPISODE_RESOLVED`.
 
 Start when audio output emits its first null/substitute frame in place of expected real output. Resolve when the first real frame is emitted after the substitution run.
 
-Exclude content-authored silence, paused silence, post-EOS silence, and silence emitted only while decoder/output state is invalid during flush, reset, or decode-position establishment. Substitute output during an active source/codec reconfiguration remains reportable. Upstream gap hints are not evidence that output observed a gap.
+Exclude content-authored silence, paused silence, post-EOS silence, and silence emitted only while decoder/output state is invalid during flush, reset, or decode-position establishment (the window in Section 6.6). Content-authored silence includes a gap that Middleware announced to the sink before it occurred, for example through `gap-start-pts` and `gap-duration`. Substitute output during an active source/codec reconfiguration remains reportable. Upstream gap hints are not evidence that output observed a gap.
+
+Report a gap only when the output substituted silence. A wait for the system time clock (STC) to reach the PTS of a frame is a gap only if the output emitted substitute silence during the wait.
+
+A PTS jump alone creates no audio-gap episode. A PTS jump normally means that data was lost and that the STC is primed again from the next audio. If the output substitutes silence because of the loss, the producer reports an audio gap. If the decoder starves, the producer reports buffer underflow independently (Section 6.5). The size of the PTS jump does not set `duration-ns` or `count`.
+
+#### Completed-episode form
+
+A producer should post `EPISODE_STARTED` at the first substitute frame and `EPISODE_RESOLVED` at the first real frame, as Sections 6.2 to 6.4 define. Some hardware reports a gap only after the gap ends. For such hardware, the producer MAY post `EPISODE_STARTED` and then `EPISODE_RESOLVED` from the same element, one immediately after the other, when it detects that the gap has ended. This form applies to audio gap only. It has these rules:
+
+1. `pts-ns` on both messages is the PTS at which the gap started.
+2. `duration-ns` is the real elapsed time of the silence. The producer measures it with its own monotonic timestamps (Section 6.3), taken when the output first waits or substitutes silence and when real output resumes. The media position is already in `pts-ns`.
+3. The producer MAY use a PTS/STC difference for `duration-ns` only when the STC continued to run at normal speed and was not primed again during the gap. Otherwise the producer uses another native measurement.
+4. `count` is the number of substituted audio frames, at least 1.
+5. The vendor documents that it uses this form and the native signals that it uses.
+
+The window in Section 6.6 and the exclusions in this section apply to this form in the same way.
 
 ### 7.7 Buffer-underflow episode
 
 Required forms: `EPISODE_STARTED` and `EPISODE_RESOLVED`.
 
-The message source owns the affected audio or video decoder. Start immediately on the first observation that the decoder actively requires input and required input is unavailable; there is no minimum starvation threshold. Resolve naturally when required input is first available or accepted again. The resolved message supplies total duration and no count.
+The message source owns the affected audio or video decoder, and `GST_MESSAGE_SRC` is the only identifier of the media type. An element that owns both an audio decoder and a video decoder MUST post the underflow of each decoder from a separate child element, so that `GST_MESSAGE_SRC` identifies exactly one decoder. Start immediately on the first observation that the decoder actively requires input and required input is unavailable; there is no minimum starvation threshold. Resolve naturally when required input is first available or accepted again. The resolved message supplies total duration and no count.
 
-Do not start underflow when the decoder is not requesting input, after EOS, or while decoder state is invalid during flush/reset or decode-position establishment. Output pause alone does not resolve an active underflow: retain it while the same decoder continues requesting unavailable input, and resolve only when input recovers or decoder demand/epoch ends. During active source/codec reconfiguration, underflow remains reportable if the newly active decoder requests input and none is available. Pipeline queues and renderer elements do not post this metric.
+Do not start underflow when the decoder is not requesting input, after EOS, or while decoder state is invalid during flush/reset or decode-position establishment (the window in Section 6.6). An underflow that the producer detects only after a flush, and that exists only because the new position is being established, is not reported. A producer does not rate-limit underflow episodes: each episode is posted. A polling producer posts `EPISODE_STARTED` at the poll that first observes starvation. It MAY post `EPISODE_RESOLVED` up to one polling interval after input recovers, and the vendor documents the interval (Section 4). Output pause alone does not resolve an active underflow: retain it while the same decoder continues requesting unavailable input, and resolve only when input recovers or decoder demand/epoch ends. During active source/codec reconfiguration, underflow remains reportable if the newly active decoder requests input and none is available. Pipeline queues and renderer elements do not post this metric.
 
 ## 8. Authoritative message producers
 
@@ -386,8 +342,13 @@ A vendor implementation is conformant only when:
 - any polling interval is justified against native counter width, wrap/reset behavior, maximum event rate, and lifecycle-boundary delivery, with no lost occurrences;
 - direct SoC-rendered video exposes coherent `rendered`, `dropped`, and frame-deduplicated `corrupted` counters;
 - video-drop occurrences and `dropped` use identical frame identity and exclusions;
-- video decode-error occurrences and `corrupted` use identical frame identity and deduplication; and
-- counters remain monotonic for the source-path lifetime across decoder/output lifecycle changes.
+- video decode-error occurrences and `corrupted` use identical frame identity and deduplication;
+- counters remain monotonic for the source-path lifetime across decoder/output lifecycle changes;
+- no frame drop, audio gap, or buffer underflow is reported inside the position-establishment window of Section 6.6, and reports resume after the window ends;
+- a burst of occurrences is delivered in full, with excess carried to the next sample and a documented bound, and no occurrence is discarded silently;
+- every buffer-underflow message has a message source that identifies exactly one audio or video decoder;
+- a PTS jump alone creates no metric; and
+- the completed-episode form for audio gap meets the rules in Section 7.6, with `duration-ns` measured and not taken from a PTS/STC difference unless the conditions in Section 7.6 hold.
 
 Required tests cover:
 
@@ -415,8 +376,12 @@ Required tests cover:
 22. corrupted-and-rendered and corrupted-and-dropped overlap;
 23. frame-counter unavailability when final presentation occurs downstream after frame handoff;
 24. required final boundary resolutions are posted before each affected producer path stops or is removed, with no later observation from that producer instance;
-25. monotonic episode duration while media PTS/STC is stationary, including decoder underflow retained across output-only pause; and
-26. polling at the documented interval under maximum event rate, native counter wrap/reset, and lifecycle teardown without losing occurrences.
+25. monotonic episode duration while media PTS/STC is stationary, including decoder underflow retained across output-only pause;
+26. polling at the documented interval under maximum event rate, native counter wrap/reset, and lifecycle teardown without losing occurrences;
+27. seek, flush, and rate-change requests during healthy playback produce no frame drop, audio gap, or buffer underflow until the first real frame at the new position, and later genuine drops are reported;
+28. a burst larger than one sample's posting limit is posted in full across later samples with no silent loss;
+29. a PTS jump with no substituted silence produces no audio gap, and a PTS jump with substituted silence produces one audio gap whose `duration-ns` and `count` do not come from the jump size; and
+30. the completed-episode form posts `EPISODE_STARTED` before `EPISODE_RESOLVED` from the same element, with `pts-ns` at gap start, measured `duration-ns`, and `count` of at least 1.
 
 ---
 
@@ -714,3 +679,91 @@ else if (metric == MEDIA_METRIC_AUDIO_FRAME_DROP)
 ```
 
 This pattern scales because every media metric arrives through one GStreamer message type, `GST_MESSAGE_ELEMENT`, and one structure name, `media-pipeline-metric`. The `metric` field identifies the specific media metric.
+
+---
+
+# Appendix C — Revision history
+
+These entries describe historical changes, not additional requirements. References to earlier section numbers are historical.
+
+| Version | Status | What changed | What reviewers should check |
+|---|---|---|---|
+| 0.7.2 | Draft for review | Clarified the exclusion window after seek, flush and rate change, burst delivery, audio-gap measurement, and the effect of a PTS jump. Added one permitted completed-episode form for audio gap. Moved the revision history to Appendix C. | Sections 4, 6.2, 7.1, 7.2, 7.6, 7.7 and 10. Message fields, enum values and units are unchanged. |
+| 0.7.1 | Draft for review | Simplified pipeline-delivery and producer-identification explanations. | Editorial changes only; message and counter contracts unchanged. |
+| 0.7 | Draft for review | Fixed Appendix B implementation examples to conform with normative specification. Corrected field names, types, and enum values; removed incorrect OCCURRENCE fields; added missing observation-kind field. | Example correctness and alignment with Sections 5-7 and Appendix A. |
+| 0.6 | Draft for review | Added Appendix B with GStreamer implementation examples for custom metric messages. | Example correctness, extensible metric-message pattern, and bus handler registration. |
+| 0.5 | Draft for review | Completed episode lifecycle rules, decoder-underflow recovery, overlapping episode behavior, deliberate-drop exclusions, direct bus delivery, and event/counter consistency. | Episode boundaries and restart, final resolutions before producer-path teardown, native decoder/output conditions, overlapping metrics, and counter alignment. |
+| 0.4 | Draft for review | Added exact cumulative corrupted-frame count to the video frame snapshot already introduced in 0.3. | Corruption identity/deduplication, overlap with presentation outcomes, event consistency, and transport. |
+| 0.3 | Draft for review | Added exact cumulative rendered and dropped video-frame counters for direct SoC-rendered video. | Counter property, presentation-point ownership, hidden-frame exclusions, deliberate-removal behavior, and conformance tests. |
+| 0.2 | Draft for review | Made all seven defined metrics part of the required SoC contract and removed per-platform metric capability reporting. | Required metric coverage, topology limits, buffer-underflow reporting, and conformance tests. |
+| 0.1 | Initial draft | Introduced the GStreamer message format, metric meanings, producer ownership, and conformance rules. | Complete specification. |
+
+### What changed in version 0.7.2
+
+- Defined the position-establishment window: it starts at a seek, flush or playback-rate change request and ends when the first real frame is output at the new position. No fixed timer defines it.
+- Stated that the window suppresses drops, audio gaps and underflow, and that drops after the window ends remain reportable.
+- Stated that a burst of occurrences is delivered in full: excess messages are carried to the next sample and never discarded silently.
+- Allowed one completed-episode form for audio gap when the hardware reports the gap only after it ends. `duration-ns` remains real elapsed time.
+- Stated that a PTS jump alone creates no metric and is never expanded into per-frame messages.
+- Stated that `MEDIA_METRIC_BUFFER_UNDERFLOW` has no media-type prefix because the message source identifies the decoder, and required one child element per decoder when an element owns both.
+- Stated a tolerance of one polling interval on the time at which a polled episode resolves.
+- Moved the revision history to this appendix. Message fields, enum values and units are unchanged.
+
+### What changed in version 0.7.1
+
+- Split pipeline-delivery and producer-identification explanations into focused paragraphs.
+- Preserved message fields, counter semantics, and producer-ownership requirements.
+
+### What changed in version 0.7
+
+- Fixed Appendix B implementation examples to conform with the normative specification.
+- Corrected field names: changed `"pts"` to `"pts-ns"`.
+- Corrected field types: changed `metric` from `G_TYPE_STRING` to `G_TYPE_UINT`, changed `pts-ns` from `G_TYPE_UINT64` to `G_TYPE_INT64`.
+- Corrected enum usage: changed metric values from string names to numeric enum values (e.g., `1` for `MEDIA_METRIC_VIDEO_FRAME_DROP`).
+- Added missing `observation-kind` field to all examples.
+- Removed incorrect `"count"` field from OCCURRENCE examples (OCCURRENCE messages have no additional required fields).
+- Updated application-side receiving code to extract correct field types and names.
+
+### What changed in version 0.6
+
+- Added Appendix B with GStreamer implementation examples for custom metric messages.
+- Provided complete element-side and application-side code for posting and receiving metric events.
+- Documented the extensible metric-message pattern using a common structure name with a metric identifier field.
+
+### What changed in version 0.5
+
+- Defined natural and producer-scoped lifecycle-boundary resolution for every episode metric, with monotonic elapsed duration.
+- Required final episode resolutions before an affected producer path stops or is removed.
+- Defined video-repeat resolution at first presentation of a new real frame, not frame selection.
+- Kept underflow decoder-scoped, with immediate start and input-recovery resolution.
+- Allowed underflow, video-repeat, and audio-gap episodes to overlap independently.
+- Excluded deliberate decoder/output control and pacing removals from drop events and counters.
+- Aligned video-drop events with `dropped` and video decode-error events with `corrupted`.
+- Clarified that each authoritative SoC element posts the specified messages directly to its pipeline bus.
+
+### What changed in version 0.4
+
+- Added mandatory cumulative `corrupted` alongside `rendered` and `dropped` so exact corruption totals do not depend on message delivery.
+- Defined corruption as one frame-level classification per distinct affected frame; repeated hardware indications for one frame do not increment it again.
+- Clarified that corruption may overlap either rendered or dropped and is not added to the presentation-outcome total.
+- Required the cumulative counter and `MEDIA_METRIC_VIDEO_DECODE_ERROR` occurrences to originate from the same authoritative observations.
+
+### What changed in version 0.3
+
+- Added a mandatory read-only cumulative snapshot containing distinct rendered and dropped video-frame counts for direct SoC-rendered video.
+- Defined total presentation outcomes as rendered plus dropped; submitted, demuxed, decoder-processed and codec-hidden pictures are not valid substitutes.
+- Excluded deliberate decoder/output removal from poor-playback counts.
+- Required one coherent snapshot that remains monotonic across decoder/output lifecycle changes.
+- Kept per-drop occurrence messages; the cumulative snapshot is independent of message delivery.
+
+### What changed in version 0.2
+
+- Every defined media metric is now required on a conforming SoC; vendors no longer advertise a supported subset.
+- The `media-metrics-capabilities` property and other metric-capability queries have been removed.
+- Buffer-underflow reporting is now required and uses the same started/resolved episode model as the other episode metrics.
+- A metric is required only where its condition can occur inside the active SoC pipeline. Repetition performed by a downstream renderer after frame handoff is not a SoC repeat metric.
+- Vendor elements expose the complete required observation stream; downstream filtering does not change the vendor contract.
+- Fatal decoder failure handling is intentionally separate from this frame-level metrics contract.
+- The conformance matrix and required tests now cover every defined metric in each applicable pipeline topology.
+
+Reviewers who already reviewed an earlier version can focus on the areas named in each later row. Versions 0.3 and 0.4 do not change the event message field names, value types, units, or producer-ownership model.
