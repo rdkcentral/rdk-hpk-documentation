@@ -2,7 +2,7 @@
 
 **Status:** Draft for review.
 
-**Specification version:** 0.7.2
+**Specification version:** 0.8
 
 ---
 
@@ -28,7 +28,7 @@ Vendors modify the GStreamer elements that own or observe hardware state. Each e
 - Authoritative producer ownership for each metric.
 - Individual occurrences and episode boundaries.
 - Coherent cumulative rendered, dropped, and corrupted video frame counters.
-- Mandatory production of all seven metric types wherever their conditions can occur in the active SoC pipeline topology.
+- Mandatory production of all six defined metric types wherever their conditions can occur in the active SoC pipeline topology.
 - Conformance requirements for SoC message and counter production.
 
 ### Out of scope
@@ -100,7 +100,7 @@ Unknown fields are ignored. An unknown metric or observation kind causes the mes
 enum MediaMetricType : uint32_t
 {
     MEDIA_METRIC_VIDEO_FRAME_DROP = 1,
-    MEDIA_METRIC_AUDIO_FRAME_DROP = 2,
+    /* 2 is reserved. It was MEDIA_METRIC_AUDIO_FRAME_DROP and is never reused. */
     MEDIA_METRIC_VIDEO_DECODE_ERROR = 3,
     MEDIA_METRIC_AUDIO_DECODE_ERROR = 4,
     MEDIA_METRIC_VIDEO_FRAME_REPEAT = 5,
@@ -109,9 +109,9 @@ enum MediaMetricType : uint32_t
 };
 ```
 
-Values are append-only and must not be renumbered.
+Values are append-only and must not be renumbered. Value 2 is reserved. It was `MEDIA_METRIC_AUDIO_FRAME_DROP` in earlier versions of this specification. Producers do not post value 2, and no later version reuses it. Audio that the decoder or output removes is reported as an audio gap (Section 7.6).
 
-Metrics 1 to 4 name the media type. Metrics 5 and 6 apply to one media type only. `MEDIA_METRIC_BUFFER_UNDERFLOW` is the one metric that applies to both audio and video decoders, and its name carries no media type. The message source identifies the affected decoder, so it also identifies whether the underflow is for audio or video (Sections 7.7 and 8).
+Metrics 1, 3 and 4 name the media type. Metrics 5 and 6 apply to one media type only. `MEDIA_METRIC_BUFFER_UNDERFLOW` is the one metric that applies to both audio and video decoders, and its name carries no media type. The message source identifies the affected decoder, so it also identifies whether the underflow is for audio or video (Sections 7.7 and 8).
 
 This specification is the authoritative definition of the structure name, field names, GTypes, enum values, and units. A separate shared C header is not required for conformance. A platform may publish one for build-time convenience, but it must reproduce these definitions exactly and cannot change the wire contract.
 
@@ -148,11 +148,13 @@ Required field:
 
 The clock domain is GStreamer's monotonic timestamp returned by `gst_util_get_timestamp()` (nanoseconds, based on the platform monotonic clock), not pipeline running time, PTS, or STC. The producer records this timestamp at episode start and resolution and reports their non-negative difference. An episode that remains active while media PTS/STC is stationary therefore continues accumulating duration.
 
+Audio gap is the one exception. Its `duration-ns` is the length of audio missing from the output, as Section 7.6 defines.
+
 Video-repeat and audio-gap resolutions additionally require:
 
 | Field | GType | Meaning |
 |---|---|---|
-| `count` | `G_TYPE_UINT64` | A value greater than zero. For video repeat, the number of unintended repeated video-frame presentations in the episode. For audio gap, the number of substituted audio frames emitted in the episode. |
+| `count` | `G_TYPE_UINT64` | A value greater than zero. For video repeat, the number of unintended repeated video-frame presentations in the episode. For audio gap, the number of audio frames missing from the output in the episode (Section 7.6). |
 
 `count` is measured in frames for both metrics, not audio samples. Buffer-underflow resolution does not carry `count`. When present, `pts-ns` repeats the episode-start PTS so the resolution message is self-describing independently of receipt of the corresponding start message.
 
@@ -185,6 +187,8 @@ Episode metrics describe different observations and may overlap. One decoder sta
 
 A position-establishment window starts when a producer receives a seek, flush, or playback-rate change request. The window ends when the producer outputs its first real frame at the new position. No fixed timer defines the window.
 
+A seek makes the decoder consume frames and discard them until it reaches the requested presentation position. These frames are inside the window. They are not frame drops, whatever the native cause: a decode drop, an input error, or a display drop.
+
 During the window, a producer posts no frame-drop occurrence, no audio-gap episode, and no buffer-underflow episode for output or demand that exists only because the new position is being established. Frames and silence that follow the end of the window are normal playback and are reportable under Section 7. An episode that is active when the window starts ends under Section 6.4.
 
 ## 7. Metric-specific requirements
@@ -197,11 +201,11 @@ The metric contains unintended quality-loss removal of presentation-eligible vid
 
 Do not report frames deliberately removed for decoder flush/reset cleanup, establishment of a new decode position (including frames discarded to reach the new position during the window in Section 6.6), source/codec reconfiguration, EOS cleanup, or configured non-unity pacing. A frame discarded before decode is not a decode error. Drops after frame handoff are outside this specification.
 
-### 7.2 Audio frame drop
+### 7.2 Reserved (formerly audio frame drop)
 
-Required form: `OCCURRENCE`.
+Metric value 2 is reserved (Section 5.2). A producer posts no message with this value.
 
-The metric contains unintended quality-loss removal of decoded audio frames before output, including decoder skipping under load. It excludes content-authored silence and frames deliberately removed for decoder flush/reset cleanup, establishment of a new decode position (the window in Section 6.6), normal source/codec reconfiguration, EOS cleanup, or configured non-unity pacing. A PTS jump alone is not an audio frame drop. Report only frames that the decoder or output actually dropped. Do not expand a PTS jump into one message for each missing frame. A decode failure that produces no sample is a decode error.
+Audio that the decoder or output removes before output, including decoder skipping under load, is not a separate metric. It is part of the audio gap in Section 7.6. A decode failure that produces no sample is also an audio decode error (Section 7.4).
 
 ### 7.3 Video decode error
 
@@ -213,7 +217,7 @@ The source is the element owning the hardware video decoder or a combined elemen
 
 Required form: `OCCURRENCE`.
 
-The source is the element owning the hardware audio decoder or a combined element owning the complete decode path. Count every authoritative sample/frame decode failure, including failures during recovery or source/codec reconfiguration. Data deliberately discarded before decode is not a decode error.
+The source is the element owning the hardware audio decoder or a combined element owning the complete decode path. Count every authoritative sample/frame decode failure, including failures during recovery or source/codec reconfiguration. Data deliberately discarded before decode is not a decode error. A decode error that removes audio from the output also creates an audio gap (Section 7.6). The producer posts both observations and does not combine them.
 
 ### 7.5 Video frame repeat episode
 
@@ -227,22 +231,26 @@ Exclude structured cadence, a frame held while output is paused, the final frame
 
 Required forms: `EPISODE_STARTED` and `EPISODE_RESOLVED`.
 
-Start when audio output emits its first null/substitute frame in place of expected real output. Resolve when the first real frame is emitted after the substitution run.
+An audio gap is a gap in rendered audio, whatever the cause. The cause can be an underrun, an audio decode error, or audio that the decoder or output removed. The metric follows what the listener hears. Netflix reports every audible gap in this way.
+
+Start when audio that the output should render is missing from the output. When the output substitutes silence, start at its first null or substitute frame. When the decoder or output removes audio and the output continues without silence, start at the first missing frame. Resolve when the first real frame is emitted after the missing audio.
 
 Exclude content-authored silence, paused silence, post-EOS silence, and silence emitted only while decoder/output state is invalid during flush, reset, or decode-position establishment (the window in Section 6.6). Content-authored silence includes a gap that Middleware announced to the sink before it occurred, for example through `gap-start-pts` and `gap-duration`. Substitute output during an active source/codec reconfiguration remains reportable. Upstream gap hints are not evidence that output observed a gap.
 
-Report a gap only when the output substituted silence. A wait for the system time clock (STC) to reach the PTS of a frame is a gap only if the output emitted substitute silence during the wait.
+Report a gap only when audio that the output should render is missing from the output. A wait for the system time clock (STC) to reach the PTS of a frame is a gap when the output has no audio to render during the wait.
 
-A PTS jump alone creates no audio-gap episode. A PTS jump normally means that data was lost and that the STC is primed again from the next audio. If the output substitutes silence because of the loss, the producer reports an audio gap. If the decoder starves, the producer reports buffer underflow independently (Section 6.5). The size of the PTS jump does not set `duration-ns` or `count`.
+`duration-ns` for an audio gap is the length of audio that is missing from the output. When the output substitutes silence, this length equals the real elapsed time of the silence. When audio is removed and the output continues without silence, this length is the number of missing frames multiplied by the frame duration. This rule replaces the wall-clock rule in Section 6.3 for audio gap only. `count` is the number of missing audio frames.
+
+A PTS jump alone creates no audio-gap episode. A PTS jump normally means that data was lost and that the STC is primed again from the next audio. If audio that the output should render is missing because of the loss, the producer reports an audio gap. If the decoder starves, the producer reports buffer underflow independently (Section 6.5). The size of the PTS jump does not set `duration-ns` or `count`.
 
 #### Completed-episode form
 
 A producer should post `EPISODE_STARTED` at the first substitute frame and `EPISODE_RESOLVED` at the first real frame, as Sections 6.2 to 6.4 define. Some hardware reports a gap only after the gap ends. For such hardware, the producer MAY post `EPISODE_STARTED` and then `EPISODE_RESOLVED` from the same element, one immediately after the other, when it detects that the gap has ended. This form applies to audio gap only. It has these rules:
 
 1. `pts-ns` on both messages is the PTS at which the gap started.
-2. `duration-ns` is the real elapsed time of the silence. The producer measures it with its own monotonic timestamps (Section 6.3), taken when the output first waits or substitutes silence and when real output resumes. The media position is already in `pts-ns`.
-3. The producer MAY use a PTS/STC difference for `duration-ns` only when the STC continued to run at normal speed and was not primed again during the gap. Otherwise the producer uses another native measurement.
-4. `count` is the number of substituted audio frames, at least 1.
+2. `duration-ns` is the length of audio missing from the output, as this section defines it. When the output substituted silence, the producer measures the elapsed time with its own monotonic timestamps (Section 6.3), taken when the output first waits or substitutes silence and when real output resumes. The media position is already in `pts-ns`.
+3. The producer MAY use a PTS/STC difference for `duration-ns` only when the STC continued to run at normal speed and was not primed again during the gap. Otherwise the producer uses another native measurement, such as the number of missing frames multiplied by the frame duration.
+4. `count` is the number of missing audio frames, at least 1.
 5. The vendor documents that it uses this form and the native signals that it uses.
 
 The window in Section 6.6 and the exclusions in this section apply to this form in the same way.
@@ -262,11 +270,10 @@ Do not start underflow when the decoder is not requesting input, after EOS, or w
 | Metric | Authoritative producer |
 |---|---|
 | Video frame drop | One element owning the aggregate video-drop observation, or several elements reporting disjoint occurrences |
-| Audio frame drop | One element owning the aggregate audio-drop observation, or several elements reporting disjoint occurrences |
 | Video decode error | Element owning the hardware video decoder |
 | Audio decode error | Element owning the hardware audio decoder |
 | Video frame repeat | Element controlling video output selection |
-| Audio gap | Element emitting null/substitute audio output |
+| Audio gap | Element that outputs the audio and observes missing audio, including substituted null audio output |
 | Video buffer underflow | Element owning the affected video decoder |
 | Audio buffer underflow | Element owning the affected audio decoder |
 
@@ -328,7 +335,7 @@ A vendor implementation is conformant only when:
 
 - every qualifying drop or decode failure emits one `OCCURRENCE` with the required types and units;
 - every episode follows the common lifecycle and its metric-specific start/resolve rules;
-- every `duration-ns` is monotonic elapsed time in one producer clock domain, never media PTS/STC delta;
+- every `duration-ns` is monotonic elapsed time in one producer clock domain, never media PTS/STC delta, except for audio gap, whose `duration-ns` is the length of missing audio defined in Section 7.6;
 - lifecycle boundaries resolve active episodes before the producer becomes inactive or is removed;
 - underflow starts immediately on active decoder demand without input and resolves on input recovery;
 - repeat, gap, and underflow may overlap, while duplicate starts for one episode key remain invalid;
@@ -347,8 +354,10 @@ A vendor implementation is conformant only when:
 - no frame drop, audio gap, or buffer underflow is reported inside the position-establishment window of Section 6.6, and reports resume after the window ends;
 - a burst of occurrences is delivered in full, with excess carried to the next sample and a documented bound, and no occurrence is discarded silently;
 - every buffer-underflow message has a message source that identifies exactly one audio or video decoder;
-- a PTS jump alone creates no metric; and
-- the completed-episode form for audio gap meets the rules in Section 7.6, with `duration-ns` measured and not taken from a PTS/STC difference unless the conditions in Section 7.6 hold.
+- a PTS jump alone creates no metric;
+- an audio gap covers every gap in rendered audio, whatever the cause, and excludes announced content gaps and the window in Section 6.6;
+- no producer posts metric value 2; and
+- the completed-episode form for audio gap meets the rules in Section 7.6, with `duration-ns` defined as the length of missing audio and not taken from a PTS/STC difference unless the conditions in Section 7.6 hold.
 
 Required tests cover:
 
@@ -356,7 +365,7 @@ Required tests cover:
 2. occurrence expansion from individual, batched, and cumulative native observations;
 3. immediate decoder-underflow start, input-recovery resolution, and later restart;
 4. repeat start on first unintended reuse, no resolution on selection alone, and resolution on first presentation of a new real frame;
-5. audio-gap start on first substitute and resolution on first real frame;
+5. audio-gap start on the first missing audio (the first substitute frame, or the first missing frame when no silence is substituted) and resolution on first real frame;
 6. producer-scoped boundary resolution at scheduled-output pause, EOS, decoder flush/reset, decode-position invalidation, source/codec reconfiguration, source removal, and teardown;
 7. output-only pause while decoder demand continues retains the same underflow episode;
 8. decoder demand stopping during pause resolves underflow, and renewed starved demand starts a new episode;
@@ -380,8 +389,12 @@ Required tests cover:
 26. polling at the documented interval under maximum event rate, native counter wrap/reset, and lifecycle teardown without losing occurrences;
 27. seek, flush, and rate-change requests during healthy playback produce no frame drop, audio gap, or buffer underflow until the first real frame at the new position, and later genuine drops are reported;
 28. a burst larger than one sample's posting limit is posted in full across later samples with no silent loss;
-29. a PTS jump with no substituted silence produces no audio gap, and a PTS jump with substituted silence produces one audio gap whose `duration-ns` and `count` do not come from the jump size; and
-30. the completed-episode form posts `EPISODE_STARTED` before `EPISODE_RESOLVED` from the same element, with `pts-ns` at gap start, measured `duration-ns`, and `count` of at least 1.
+29. a PTS jump that leaves no audio missing from the output produces no audio gap, and a PTS jump that leaves audio missing produces one audio gap whose `duration-ns` and `count` do not come from the jump size;
+30. the completed-episode form posts `EPISODE_STARTED` before `EPISODE_RESOLVED` from the same element, with `pts-ns` at gap start, `duration-ns` as the length of missing audio, and `count` of at least 1;
+31. an audio gap with substituted silence and an audio gap with removed audio and no silence each produce one audio-gap episode, with `duration-ns` equal to the length of missing audio;
+32. an audio decode error that removes audio produces both an audio decode-error occurrence and an audio gap;
+33. a seek during healthy playback produces no video frame drop while the decoder consumes and discards frames up to the requested position, whether the native cause is a decode drop, an input error, or a display drop; and
+34. no producer posts metric value 2.
 
 ---
 
@@ -672,9 +685,9 @@ else if (metric == MEDIA_METRIC_VIDEO_DECODE_ERROR)
 {
     /* Process decode-error metric. */
 }
-else if (metric == MEDIA_METRIC_AUDIO_FRAME_DROP)
+else if (metric == MEDIA_METRIC_AUDIO_DECODE_ERROR)
 {
-    /* Process audio dropped-frame metric. */
+    /* Process audio decode-error metric. */
 }
 ```
 
@@ -688,6 +701,7 @@ These entries describe historical changes, not additional requirements. Referenc
 
 | Version | Status | What changed | What reviewers should check |
 |---|---|---|---|
+| 0.8 | Draft for review | Breaking change. Removed the audio frame drop metric (value 2 is reserved and never reused). Widened audio gap to every gap in rendered audio, whatever the cause. Defined audio-gap `duration-ns` as the length of missing audio. Excluded frames that the decoder discards to reach a seek position. | Sections 5.2, 6.3, 6.6, 7.1, 7.2, 7.4, 7.6, 8 and 10. Producers stop posting metric 2. Audio-gap producers report removed audio and measure duration as Section 7.6 defines. |
 | 0.7.2 | Draft for review | Clarified the exclusion window after seek, flush and rate change, burst delivery, audio-gap measurement, and the effect of a PTS jump. Added one permitted completed-episode form for audio gap. Moved the revision history to Appendix C. | Sections 4, 6.2, 7.1, 7.2, 7.6, 7.7 and 10. Message fields, enum values and units are unchanged. |
 | 0.7.1 | Draft for review | Simplified pipeline-delivery and producer-identification explanations. | Editorial changes only; message and counter contracts unchanged. |
 | 0.7 | Draft for review | Fixed Appendix B implementation examples to conform with normative specification. Corrected field names, types, and enum values; removed incorrect OCCURRENCE fields; added missing observation-kind field. | Example correctness and alignment with Sections 5-7 and Appendix A. |
@@ -697,6 +711,17 @@ These entries describe historical changes, not additional requirements. Referenc
 | 0.3 | Draft for review | Added exact cumulative rendered and dropped video-frame counters for direct SoC-rendered video. | Counter property, presentation-point ownership, hidden-frame exclusions, deliberate-removal behavior, and conformance tests. |
 | 0.2 | Draft for review | Made all seven defined metrics part of the required SoC contract and removed per-platform metric capability reporting. | Required metric coverage, topology limits, buffer-underflow reporting, and conformance tests. |
 | 0.1 | Initial draft | Introduced the GStreamer message format, metric meanings, producer ownership, and conformance rules. | Complete specification. |
+
+### What changed in version 0.8
+
+- Removed `MEDIA_METRIC_AUDIO_FRAME_DROP`. Value 2 is reserved and is never reused. All other values are unchanged and nothing is renumbered. No consumer needs the metric, and the Broadcom audio firmware does not drop decoded audio frames.
+- Widened audio gap to every gap in rendered audio, whatever the cause: an underrun, an audio decode error, or audio that the decoder or output removed. Netflix reports every audible gap through one metric with a PTS and a duration.
+- Defined audio-gap `duration-ns` as the length of audio missing from the output, and `count` as the number of missing audio frames. Audio gap is the one episode that does not use the wall-clock rule in Section 6.3.
+- Kept announced content gaps and the position-establishment window excluded.
+- Stated that an audio decode error that removes audio also creates an audio gap.
+- Stated that frames the decoder consumes and discards to reach a seek position are not frame drops, for every native cause.
+- Replaced the 0.7.2 statement that an audio gap needs substituted silence, and the 0.7.2 rule that a PTS jump is never expanded into per-frame audio-drop messages, because the audio frame drop metric no longer exists.
+- Changed the metric count from seven to six defined metrics.
 
 ### What changed in version 0.7.2
 
