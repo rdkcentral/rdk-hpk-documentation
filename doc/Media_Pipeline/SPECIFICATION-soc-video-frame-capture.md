@@ -2,7 +2,7 @@
 
 **Status:** Draft for review.
 
-**Specification version:** 0.97
+**Specification version:** 0.98
 
 The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT** and **MAY** are interpreted as described in RFC 2119 and RFC 8174 when written in uppercase. Requirements are referenced by section and the conformance checklist.
 
@@ -102,7 +102,7 @@ public:
 
 ### 3.1 Configured capabilities
 
-Middleware calls `getCapabilities()` after the configured codec/resolution milestone in Section 4.4. An earlier call returns `SESSION_NOT_READY`. If `SESSION_NOT_READY` is returned, Middleware may retry within the configured PAUSED time budget before rolling back. On `OK`, the HAL reports `drmFormat`, `drmModifier`, `maximumContentSize`, `minimumSlots` and `maximumSlots`. The query allocates no pool and exports no FDs. Every non-`OK` result MUST leave `out` unchanged.
+Middleware calls `getCapabilities()` after the configured codec/resolution milestone in Section 4.4. An earlier call returns `SESSION_NOT_READY`. If `SESSION_NOT_READY` is returned, Middleware may retry within the configured PAUSED time budget before rolling back. On `OK`, the HAL reports `drmFormat`, `drmModifier`, `maximumContentSize`, `minimumSlots` and `maximumSlots`. The DRM format and modifier are fixed for the capture session. The query allocates no pool and exports no FDs. Every non-`OK` result MUST leave `out` unchanged.
 
 A query returns `SESSION_NOT_READY` when the capture is not attached, not committed, or retired (after stop, detach, or playback failure).
 
@@ -536,6 +536,7 @@ The value types follow these rules.
 **Dimensions and ownership**
 
 - `CaptureCapabilities::size` is that record's size in bytes, not a version for the whole interface.
+- `drmFormat` and `drmModifier` in each acquired frame equal the session values reported in `CaptureCapabilities`.
 - Pool `backingSize` gives the configured slot dimension for admitted capacity. Acquired `backingSize` describes the actual returned frame. Section 3.2 requires that pool `backingSize` not exceed `maximumContentSize`. Neither size alone identifies physical backing.
 - `DmaBufObject.sizeBytes` gives the size available for range validation in the identified acquired allocation. Reporting it does not allocate or export an FD.
 - After closing an FD or completing an ownership-consuming import, Middleware MUST set the corresponding `ExportedDmaBuf::fd` to `-1`. Section 6 defines FD ownership. Destructors do not close FDs.
@@ -775,7 +776,7 @@ Failure after partial construction unwinds resources in reverse dependency order
 
 ### 7.1 Configuration transitions
 
-The admitted count is a session-wide retention commitment. A supported resolution change MAY change backing dimensions, format, modifier, plane layout or colour interpretation, but MUST NOT reduce that count. The vendor handles the transition internally. Middleware MUST NOT repeat `createPool()` after successful pool creation; no replacement-pool cycle or earlier notification API is needed.
+The admitted count is a session-wide retention commitment. The DRM format and modifier are fixed for the capture session. A supported resolution change MAY change backing dimensions, plane layout or colour interpretation. It MUST NOT change the DRM format or modifier, and it MUST NOT reduce the admitted count. The vendor handles the transition internally. Middleware MUST NOT repeat `createPool()` after successful pool creation; no replacement-pool cycle or earlier notification API is needed.
 
 Old and new frames share the same total lock limit. Older locks consume capacity until released. When capacity is full or Middleware waits for older releases, this is ordinary exhaustion, not a fatal error. Exhaustion must not stall normal playback. Each acquired frame MUST retain its own import description; Middleware MUST NOT interpret it through another frame's or a refreshed pool description.
 
@@ -945,6 +946,7 @@ These entries describe historical changes, not additional requirements. Referenc
 
 | Version | Status | What changed | What reviewers should check |
 |---|---|---|---|
+| 0.98 | Draft for review | Fixed the DRM format and modifier for the capture session. A supported resolution change changes backing dimensions, plane layout or colour interpretation only. Each acquired frame states the session format and modifier. | §3.1 configured capabilities, §5 captured frames, §7.1 configuration transitions, Rialto V1.1 and V2 proposals, V1.1 proto capabilities reply. |
 | 0.97 | Draft for review | Removed codec, capture-width, and capture-height properties from sink contract. These properties are not needed for the SoC specification. | §4.3 sink contract properties, §4.4 preparation sequence, Rialto V1.1 and V2 proposals. |
 | 0.96 | Draft for review | Removed rdk- prefix from sink properties to match existing westeros-sink naming conventions, renamed resolution-width/resolution-height to capture-width/capture-height for clarity, added capture_id to getCapabilities() request for multi-session support. | §4.2 capture-session property, §4.3 sink contract properties and function names, §4.4 preparation sequence, Rialto V1.1 and V2 proposals, V1.1 and V2 protos. |
 | 0.95 | Draft for review | Editorial clarification of the existing configured-PAUSED admission sequence, release obligations, and lifecycle terminology. | Sections 4.2, 4.4–4.5, 5 and 9; API contract unchanged. |
@@ -962,6 +964,12 @@ These entries describe historical changes, not additional requirements. Referenc
 | 0.3 | Draft for review | Complete plane/object representation, tokens, transactional FDs and pipeline integration examples. | Failure invariants, FD ownership, construction and late release. |
 | 0.2 | Draft for review | One acquisition per scheduler selection, multiple retained locks. | NO_NEW_FRAME, exhaustion, flush and teardown. |
 | 0.1 | Initial draft | Session, pool, sink association, selection and lifetime contract. | Complete initial specification. |
+
+### What changed in version 0.98
+
+- Stated in §3.1 that the DRM format and modifier are fixed for the capture session.
+- Removed the DRM format and modifier from the changes that a supported resolution transition may make in §7.1. A transition MUST NOT change them.
+- Stated in §5 that the `drmFormat` and `drmModifier` of each acquired frame equal the session values.
 
 ### What changed in version 0.97
 
