@@ -109,7 +109,7 @@ graph LR
 
     WSU -->|IPC| RM
     AE -->|IPC| RM
-    SVPC -->|IPC| RM
+    SVPE -->|IPC| RM
 
     style APP fill:none,stroke:#666,stroke-width:1px,stroke-dasharray: 5 5
     style GSTP fill:#e6e6e6,stroke:#666,stroke-width:1px
@@ -131,7 +131,7 @@ Note: Depending on SoC implementation design, the audio decoder may be integrate
 
 - **Application Process** owns playback-pipeline construction for GStreamer-based players.
 - **ESSOS RM** arbitrates the assignment and release of video, audio, and SVP resources and returns the concrete instance identifiers.
-- **Resource usage** is resolved by the generic westeros sink component for video, the resource-owning audio element for audio, and `gst-svp-ext-common` for SVP. The generic westeros sink component handles all video ESSOS RM communication; the resource-owning audio element handles audio ESSOS RM communication. `gst-svp-ext-common` communicates with ESSOS RM for SVP allocation and passes the resolved usage and granted resource identifier to `gst-svp-ext-soc` for memory-pool binding.
+- **Resource usage** is resolved by the generic westeros sink component for video, the resource-owning audio element for audio, and `gst-svp-ext-common` for SVP. The generic westeros sink component handles all video ESSOS RM communication; the resource-owning audio element handles audio ESSOS RM communication. `gst-svp-ext-common` passes the resolved SVP usage to `gst-svp-ext-soc`, which handles all SVP ESSOS RM communication and binds the granted resource identifier to the corresponding memory pool.
 - **Vendor plugins** bind the returned `assignedId` values and any GStreamer-context signalling to the correct hardware resources.
 
 ### Contract scope
@@ -139,7 +139,7 @@ Note: Depending on SoC implementation design, the audio decoder may be integrate
 This specification defines the contract between:
 
 - **Application layer / playback owner**, which creates and tears down each GStreamer AV pipeline, owns application-level transition behaviour, and supplies each pipeline with GStreamer context information based on the capability YAML file.
-- **SoC vendor**, which provides decoders, sinks, SVP handling, DRM integration, and resource-aware vendor plugins. Vendor components use resource-usage information from an explicitly set GStreamer property for westeros sink, or from player-supplied GStreamer context (for asymmetric video and SVP only), to select the required resource profiles. Direct ESSOS RM integration is the SoC vendor's responsibility for: (a) the resource-owning audio element for audio resources, which requests and releases audio resources following the first-available decoder model and stops using and releases them when ESSOS RM requests revocation; (b) SVP handling via `gst-svp-ext-soc`, which binds granted SVP resources to memory pools. Video and SVP ESSOS RM communication is handled by the generic westeros sink component and `gst-svp-ext-common`, respectively.
+- **SoC vendor**, which provides decoders, sinks, SVP handling, DRM integration, and resource-aware vendor plugins. Vendor components use resource-usage information from an explicitly set GStreamer property for westeros sink, or from player-supplied GStreamer context (for asymmetric video and SVP only), to select the required resource profiles. Direct ESSOS RM integration is the SoC vendor's responsibility for: (a) the resource-owning audio element for audio resources, which requests and releases audio resources following the first-available decoder model and stops using and releases them when ESSOS RM requests revocation; (b) SVP handling via `gst-svp-ext-soc`, which requests, releases, and handles revocation of SVP allocator resources using the usage resolved by `gst-svp-ext-common`, and binds granted SVP resources to memory pools. Video ESSOS RM communication is handled by the generic westeros sink component.
 - **Vendor layer team**, which integrates the SoC delivery, capability YAML, and ESSOS RM configuration.
 
 ---
@@ -163,7 +163,7 @@ The contract covers:
 | Role | Definition | Responsibilities |
 |---|---|---|
 | **Application layer / playback owner** | Owns the GStreamer-based playback pipeline and player transition logic. | Builds playback pipelines, tears down exiting pipelines, sets sink properties, propagates GStreamer context, and coordinates player transitions. Implements the generic westeros sink component, `gst-svp-ext-common` changes, OCDM adaptor changes, and SVP payload and decryptor plugin changes. |
-| **SoC vendor** | Provides vendor GStreamer elements and platform resource integration. | Implements the westeros sink SoC component, audio sink/audio decoder, `gst-svp-ext-soc`, DRM integration, assigned-resource binding, and AV sync for dual decode. |
+| **SoC vendor** | Provides vendor GStreamer elements and platform resource integration. | Implements the westeros sink SoC component, audio sink/audio decoder, `gst-svp-ext-soc` (including SVP ESSOS RM integration), DRM integration, assigned-resource binding, and AV sync for dual decode. |
 | **Vendor layer team** | Integrates the SoC delivery into the platform image. | Supplies capability YAML, ESSOS RM configuration, and any platform-specific resource identifiers consumed by application and vendor plugins. |
 
 ## 3. Scope
@@ -253,7 +253,7 @@ ESSOS RM is the platform arbitration layer for the video-decoder/display, audio-
 
 The application layer and vendor plugins shall request an assigned resource instance, apply the returned `assignedId`, release it during teardown, and destroy the ESSOS RM connection only when the resource-manager path is no longer needed.
 
-The generic westeros sink component for video, the resource-owning SoC-vendor audio element for audio, and `gst-svp-ext-common` for SVP shall handle the full ESSOS RM interaction model for their respective resources: request, grant handling, release, and revoke handling where arbitration requires it. The vendor video and SVP components shall bind the granted resources and relinquish them when instructed by the component handling ESSOS RM communication.
+The generic westeros sink component for video, the resource-owning SoC-vendor audio element for audio, and `gst-svp-ext-soc` for SVP shall handle the full ESSOS RM interaction model for their respective resources: request, grant handling, release, and revoke handling where arbitration requires it. The westeros sink SoC component shall bind the granted video resources and relinquish them when instructed by the generic westeros sink component. For SVP, `gst-svp-ext-common` resolves usage only and does not communicate with ESSOS RM.
 
 [🔴 **TBC** - Documentation of ESSOS RM APIs to be added; see https://code.rdkcentral.com/r/plugins/gitiles/rdk/components/generic/ermgr/+/refs/heads/rdk-next/essos-resmgr.h]
 
@@ -302,8 +302,8 @@ Element coverage is as follows; video and SVP symmetry shall be evaluated indepe
 | Asymmetric video decoders | Generic westeros sink component | Explicit `res-usage`, then video resource-usage context, then the first available decoder default. | The westeros sink SoC component binds the granted `assignedId` using the resolved profile. |
 | Symmetric video decoders | Generic westeros sink component | First available decoder; ignore `res-usage` and video resource-usage context for selection. | The westeros sink SoC component binds the granted `assignedId` without usage-profile selection. |
 | Symmetric audio decoders | Resource-owning audio sink or audio decoder | First available decoder; no context-based selection. | The resource-owning audio element binds the granted `assignedId`. |
-| Asymmetric SVP allocators | `gst-svp-ext-common` | SVP resource-usage context, then the first available allocator default. | `gst-svp-ext-soc` binds the granted allocator to the corresponding memory pool using the resolved usage. |
-| Symmetric SVP allocators | `gst-svp-ext-common` | First available allocator; ignore SVP resource-usage context for selection. | `gst-svp-ext-soc` binds the granted allocator without usage-profile selection. |
+| Asymmetric SVP allocators | `gst-svp-ext-soc` (usage resolved by `gst-svp-ext-common`) | SVP resource-usage context, then the first available allocator default. | `gst-svp-ext-soc` requests the allocator from ESSOS RM and binds the granted allocator to the corresponding memory pool using the resolved usage. |
+| Symmetric SVP allocators | `gst-svp-ext-soc` | First available allocator; ignore SVP resource-usage context for selection. | `gst-svp-ext-soc` requests the first available allocator from ESSOS RM and binds the granted allocator without usage-profile selection. |
 
 ## 6. Resource identification model
 
@@ -492,16 +492,17 @@ The components in the selected path shall forward the context before SVP usage i
 
 #### Symmetric SVP platforms:
 
-For symmetric SVP platforms, `gst-svp-ext-common` shall:
-- Not use context-based selection
-- Always request the first available allocator from ESSOS RM without usage signalling
-- Ignore any GStreamer context values propagated by the application
+For symmetric SVP platforms:
+- `gst-svp-ext-common` shall not use context-based selection and shall ignore any GStreamer context values propagated by the application
+- `gst-svp-ext-soc` shall always request the first available allocator from ESSOS RM without usage signalling
 
 #### All SVP platforms (symmetric and asymmetric):
 
-`gst-svp-ext-common` shall request the corresponding resource from ESSOS RM. It shall pass the resolved usage and granted resource identifier to `gst-svp-ext-soc` through an API to be defined (🔴 **TBC**). The SoC module shall use the granted instance to select the SVP memory pool.
+`gst-svp-ext-common` shall pass the resolved usage to `gst-svp-ext-soc` through an API to be defined (🔴 **TBC**). `gst-svp-ext-common` shall not communicate with ESSOS RM.
 
-The SVP resource-owning element shall create its ESSOS RM connection once for the lifetime of the playback pipeline, request the SVP allocator during the initial pipeline-establishment path before secure playback depends on that allocator, and handle grant or revoke using the same ESSOS RM request/callback/release pattern used for video.
+`gst-svp-ext-soc` shall request the corresponding resource from ESSOS RM using the resolved usage and shall use the granted `assignedId` to select the SVP memory pool.
+
+The SVP resource-owning element (`gst-svp-ext-soc`) shall create its ESSOS RM connection once for the lifetime of the playback pipeline, request the SVP allocator during the initial pipeline-establishment path before secure playback depends on that allocator, and handle grant or revoke using the same ESSOS RM request/callback/release pattern used for video.
 
 ### 10.2 ESSOS RM configuration
 
@@ -531,7 +532,7 @@ On such platforms:
 
 - ESSOS RM configuration shall define both the UHD SVP pool resource and the FHD SVP pool resource;
 - `gst-svp-ext-common` shall resolve usage from GStreamer context and forward it to `gst-svp-ext-soc` as defined in Section 10.1; and
-- `gst-svp-ext-soc` shall bind the ESSOS RM-granted resource to the corresponding memory pool based on the resolved usage.
+- `gst-svp-ext-soc` shall request the resource from ESSOS RM using the resolved usage and bind the granted resource to the corresponding memory pool based on the resolved usage.
 
 An asymmetric configuration may, for example, contain entries in `essrmgr.conf` in the following form:
 
@@ -542,7 +543,7 @@ svpa: hardware, limitedResolution(1920, 1080)
 
 ### 10.5 SVP resource lifecycle
 
-The SVP resource-owning element (`gst-svp-ext-common`) shall create its ESSOS RM connection once for the lifetime of the playback pipeline, request the SVP allocator during the initial pipeline-establishment path before secure playback depends on that allocator, and handle grant or revoke using the same ESSOS RM request/callback/release pattern used for video.
+The SVP resource-owning element (`gst-svp-ext-soc`) shall create its ESSOS RM connection once for the lifetime of the playback pipeline, request the SVP allocator during the initial pipeline-establishment path before secure playback depends on that allocator, and handle grant or revoke using the same ESSOS RM request/callback/release pattern used for video.
 
 The element shall release the allocator with `EssRMgrReleaseResource()` when playback stops or a revoke event is received, and destroy the ESSOS RM connection only when resource-manager communication is no longer needed.
 
@@ -567,14 +568,14 @@ Asymmetric SVP resource platforms require extensions to ESSOS RM to support reso
 **GStreamer component expectations:**
 
 - `gst-svp-ext-common` resolves usage based on GStreamer context and passes it to `gst-svp-ext-soc`
-- `gst-svp-ext-soc` receives the usage value and the ESSOS RM-granted `assignedId` and binds the returned allocator instance to the corresponding memory pool
+- `gst-svp-ext-soc` receives the usage value, requests the allocator from ESSOS RM, and binds the granted `assignedId` to the corresponding memory pool
 - Platforms without asymmetric SVP resources shall treat all allocators as symmetric and ignore usage signalling for pool selection
 
-API details and integration patterns with `gst-svp-ext-soc` remain 🔴 **TBC**.
+API details for the usage handoff from `gst-svp-ext-common` to `gst-svp-ext-soc` remain 🔴 **TBC**.
 
 ### 10.8 Extensions to the OCDM Adaptor, gst-svp-ext-common, and gst-svp-ext-soc
 
-API changes shall support propagation of GStreamer context through the OCDM adaptor to `gst-svp-ext-common` and passing resolved SVP usage and the granted resource identifier from `gst-svp-ext-common` to `gst-svp-ext-soc`. The API signatures are 🔴 **TBC**; this specification does not define new function prototypes.
+API changes shall support propagation of GStreamer context through the OCDM adaptor to `gst-svp-ext-common` and passing resolved SVP usage from `gst-svp-ext-common` to `gst-svp-ext-soc`. The API signatures are 🔴 **TBC**; this specification does not define new function prototypes.
 
 ### 10.9 GStreamer context structure for carrying SVP pool information
 
@@ -639,13 +640,13 @@ sequenceDiagram
     participant G1 as GStreamer pipeline<br/>A/B
     participant V1 as Entering Video<br/>Element A/B
     participant A1 as Entering Audio<br/>Element A/B
-    participant S1 as Entering gst-svp-ext-common A/B
+    participant S1 as Entering gst-svp-ext-soc A/B
     participant RM as ESSOS RM
     participant APP2 as Exiting GStreamer<br/>Application Process
     participant G2 as GStreamer pipeline<br/>A/B
     participant V2 as Exiting Video<br/>Element A/B
     participant A2 as Exiting Audio<br/>Element A/B
-    participant S2 as Exiting gst-svp-ext-common A/B
+    participant S2 as Exiting gst-svp-ext-soc A/B
 
     AM->>APP2: stop exiting GStreamer-based application
     APP2->>G2: stop exiting pipeline A/B
@@ -669,7 +670,7 @@ sequenceDiagram
     G1->>A1: transition NULL -> READY
     A1->>RM: EssRMgrRequestResource(audio A/B, notifyCB)
     RM-->>A1: request result or notifyCB(EssRMgrEvent::Granted, assignedId)
-    G1->>S1: initialise SVP path A/B
+    G1->>S1: initialise SVP path A/B with usage resolved by gst-svp-ext-common
     S1->>RM: EssRMgrCreate(notifyCB)
     G1->>S1: transition NULL -> READY
     S1->>RM: EssRMgrRequestResource(svp A/B, notifyCB)
@@ -687,13 +688,13 @@ sequenceDiagram
     participant G1 as GStreamer pipeline<br/>A/B
     participant V1 as Entering Video<br/>Element A/B
     participant A1 as Entering Audio<br/>Element A/B
-    participant S1 as Entering gst-svp-ext-common A/B
+    participant S1 as Entering gst-svp-ext-soc A/B
     participant RM as ESSOS RM
     participant APP2 as Exiting GStreamer<br/>Application Process
     participant G2 as Exiting GStreamer pipeline<br/>A/B
     participant V2 as Exiting Video<br/>Element A/B
     participant A2 as Exiting Audio<br/>Element A/B
-    participant S2 as Exiting gst-svp-ext-common A/B
+    participant S2 as Exiting gst-svp-ext-soc A/B
 
     Note over V2,S2: Exiting GStreamer pipeline still owns AV and SVP resources while teardown is in progress
     Note over V1,S1: Entering GStreamer pipeline requests AV and SVP resources before exit teardown has completed
@@ -714,7 +715,7 @@ sequenceDiagram
     A2->>RM: EssRMgrReleaseResource(audio A/B)
     RM-->>A1: notifyCB(EssRMgrEvent::Granted, assignedId)
 
-    G1->>S1: request SVP resources A/B
+    G1->>S1: request SVP resources A/B with usage resolved by gst-svp-ext-common
     S1->>RM: EssRMgrRequestResource(svp A/B, notifyCB)
     RM-->>S2: notifyCB(EssRMgrEvent::Revoked)
     S2->>RM: EssRMgrReleaseResource(svp A/B)
@@ -739,7 +740,7 @@ sequenceDiagram
     participant G_GST_EXIT as GStreamer pipeline<br/>A/B
     participant V_GST_EXIT as Exiting Video<br/>Element A/B
     participant A_GST_EXIT as Exiting Audio<br/>Element A/B
-    participant S_GST_EXIT as Exiting gst-svp-ext-common A/B
+    participant S_GST_EXIT as Exiting gst-svp-ext-soc A/B
     participant RM as ESSOS RM
     participant APP_NG as Non-GStreamer<br/>AV Player
 
@@ -774,7 +775,7 @@ sequenceDiagram
     participant G_GST_EXIT as Exiting GStreamer pipeline<br/>A/B
     participant V_GST_EXIT as Exiting Video<br/>Element A/B
     participant A_GST_EXIT as Exiting Audio<br/>Element A/B
-    participant S_GST_EXIT as Exiting gst-svp-ext-common A/B
+    participant S_GST_EXIT as Exiting gst-svp-ext-soc A/B
     participant APP_NG as Non-GStreamer<br/>AV Player
 
     Note over APP_GST_EXIT: Exiting GStreamer pipeline is still tearing down and has not yet fully released all AV resources
@@ -822,7 +823,7 @@ sequenceDiagram
     participant G_GST_ENTER as GStreamer pipeline<br/>A/B
     participant V_GST_ENTER as Entering Video<br/>Element A/B
     participant A_GST_ENTER as Entering Audio<br/>Element A/B
-    participant S_GST_ENTER as Entering gst-svp-ext-common A/B
+    participant S_GST_ENTER as Entering gst-svp-ext-soc A/B
 
     Note over APP_NG: Exiting non-GStreamer player is still the current owner of the audio and video resources
     Note over APP_GST_ENTER: Entering GStreamer-based application waits until the previous player has released ownership
@@ -843,7 +844,7 @@ sequenceDiagram
     A_GST_ENTER->>RM: EssRMgrCreate(notifyCB)
     A_GST_ENTER->>RM: EssRMgrRequestResource(audio A/B, notifyCB)
     RM-->>A_GST_ENTER: request result or notifyCB(EssRMgrEvent::Granted, assignedId)
-    G_GST_ENTER->>S_GST_ENTER: initialise SVP path A/B
+    G_GST_ENTER->>S_GST_ENTER: initialise SVP path A/B with usage resolved by gst-svp-ext-common
     S_GST_ENTER->>RM: EssRMgrCreate(notifyCB)
     S_GST_ENTER->>RM: EssRMgrRequestResource(svp A/B, notifyCB)
     RM-->>S_GST_ENTER: request result or notifyCB(EssRMgrEvent::Granted, assignedId)
@@ -859,7 +860,7 @@ sequenceDiagram
     participant G_GST_ENTER as GStreamer pipeline<br/>A/B
     participant V_GST_ENTER as Entering Video<br/>Element A/B
     participant A_GST_ENTER as Entering Audio<br/>Element A/B
-    participant S_GST_ENTER as Entering gst-svp-ext-common A/B
+    participant S_GST_ENTER as Entering gst-svp-ext-soc A/B
     participant RM as ESSOS RM
     participant APP_NG as Exiting Non-GStreamer<br/>AV Player
 
@@ -881,7 +882,7 @@ sequenceDiagram
     APP_NG-->>RM: revoke callback and release in progress
     RM-->>A_GST_ENTER: request result or notifyCB(EssRMgrEvent::Granted, assignedId)
 
-    G_GST_ENTER->>S_GST_ENTER: request SVP resources A/B
+    G_GST_ENTER->>S_GST_ENTER: request SVP resources A/B with usage resolved by gst-svp-ext-common
     S_GST_ENTER->>RM: EssRMgrRequestResource(svp A/B, notifyCB)
     RM-->>S_GST_ENTER: request result or notifyCB(EssRMgrEvent::Granted, assignedId)
 ```
@@ -966,7 +967,7 @@ An implementation is conformant only when all of the following are true:
 | 5 | ESSOS RM `assignedId` values are used by vendor plugins to open the selected SVP, video, and audio resources. |
 | 6 | The owning audio element requests the first available audio decoder resource from ESSOS RM (audio decoders are symmetric and do not use context-based selection). |
 | 7 | Audio mixer ownership for main and secondary playback inputs is process-scoped, and an entering process is isolated from stale playback audio injected by an exiting process. |
-| 8 | `gst-svp-ext-common` resolves context-supplied SVP usage (asymmetric platforms only) or the first available resource default (all platforms), and passes it to `gst-svp-ext-soc` for ESSOS RM allocation and pool binding. |
+| 8 | `gst-svp-ext-common` resolves context-supplied SVP usage (asymmetric platforms only) or the first available resource default (all platforms), and passes it to `gst-svp-ext-soc`, which performs ESSOS RM allocation and pool binding. |
 | 9 | On asymmetric video-decoder platforms, westeros sink resolves video usage in explicit-property, context, then element-default order and passes `GstWesterosSink.resUsage` to the SoC module. On symmetric platforms, it requests the first available decoder and the SoC module binds the granted `assignedId` without selection based on property or context values. |
 | 10 | DRM-session provisioning occurs before pipeline construction and supports the platform's declared concurrent playback model, including sufficient key sessions for concurrent encrypted audio and video streams. |
 | 11 | Transition handling prevents mixed ownership that would produce overlapping or blended video from exiting and entering players. |
